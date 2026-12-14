@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GPU time per encoder and per shader, code sizes and spills, from an xctrace recording of the game, per time window.
 
-  tools/gputrace/shaders.py X.trace A_FROM A_TO [B_FROM B_TO]    (seconds from the recording's start)
+  tools/gputrace/shaders.py X.trace A_FROM A_TO [B_FROM B_TO [C_FROM C_TO [D_FROM D_TO]]]    (seconds from the recording's start)
 
 The recording: tools/gputrace/template.py's template (shader timeline on), attached to a bench run whose phases fall into
 the windows (the trace's start time: `xcrun xctrace export --input X.trace --toc`, <start-date>; the phases' in latest.log).
@@ -55,7 +55,7 @@ def num(v):
 
 
 def main():
-    if len(sys.argv) not in (4, 6):
+    if len(sys.argv) not in (4, 6, 8, 10):
         sys.exit(__doc__)
     trace = sys.argv[1]
     win = [tuple(map(float, sys.argv[i:i + 2])) for i in range(2, len(sys.argv), 2)]

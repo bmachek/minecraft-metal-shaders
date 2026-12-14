@@ -366,6 +366,60 @@ So path tracing at Balanced costs about 5 ms over the plain frame at the forest 
 the overview and on the route. There the plain frame's own alpha-tested cutout costs about what path tracing does, because
 the plain frame draws its cutout alpha-tested as before; the pre-pass would help it too, but it is left to path tracing.
 
+### Path tracing at Ultra, step 1: what each level costs now, and Ultra's knobs (2026-12-14)
+
+With the cutout pre-pass in (410ff4b6), the levels against path tracing off (run `ptult1`, as step 0; GPU ms a frame):
+
+| where | Ultra | Quality | Balanced | off |
+|---|---|---|---|---|
+| the route, moving (medians of 3, alternated) | 39.3 | 33.9 | 29.9 | 29.8 |
+| the forest close-up, still | 45.6 | | 29.2 | 22.8 |
+
+`rt-spike1`'s route, before the pre-pass: Ultra +53.8 ms over the raster, Balanced +38.5; now +9.5 and +0.1. The forest close-up
+is where Ultra still costs: 22.8 ms over the plain frame, 16.4 over Balanced.
+
+Ultra's knobs one at a time at Quality's value (run `ptult2`, the forest close-up held still, 2 rounds, the second in reverse
+order; Ultra 45.6 in four phases, 45.2 to 46.0):
+
+| Ultra with | ms | against Ultra |
+|---|---|---|
+| range 64 (Ultra: 96 blocks) | 39.5 | -6.1 |
+| the trace grid at 40 % (Ultra: 50) | 40.4 | -5.2 |
+| many lights off | 43.5 | -2.1 |
+| grass and flowers out of the traced scene (`meadow`) | 43.9 | -1.6 |
+| catch-up rays 10 % (Ultra: 20) | 45.1 | -0.5 |
+| far range off / distant terrain off / bounce reuse off | 45.3 / 45.5 / 45.5 | -0.3 / -0.1 / -0.1 |
+| 2 bounces (Ultra: 3) | 47.1 | +1.5 |
+| Quality (all of them) | 37.7 | -7.9 |
+
+The 96-block scene is the single largest part of Ultra over Quality; the grid is the largest part of Quality over Balanced.
+Two bounces costing more than three is not explained yet.
+
+### Path tracing at Ultra, step 2: where Ultra's time goes, Instruments (2026-12-14)
+
+xctrace (`tools/gputrace/`, now up to four windows) attached to one run at the forest close-up, 20 s phases: Ultra, Ultra at
+range 64, Quality, Balanced (run `xtult`, trace `ult1.trace` in the session's scratchpad). GPU ms a frame by encoder, the
+first 2 to 3 s after each switch left out:
+
+| encoder | Ultra | Ultra, range 64 | Quality | Balanced |
+|---|---|---|---|---|
+| GI light cache resolve, per-pixel paths (the trace), bounce passes (one merged encoder) | 14.07 | 13.24 | 12.06 | 6.10 |
+| GI per-pixel hardware paths (a second one) | 2.97 | 0 | 2.24 | 0.94 |
+| GI composite | 2.89 | 2.72 | 1.77 | 1.66 |
+| GI rough metal reflections | 0.64 | 0.64 | 0.64 | 0 |
+| GI traced water mirror and light cache feed | 0.71 | 0 | 0.66 | 0.56 |
+| the world pass's encoders (render commands 11, 12, 14, 15) | 9.0 | 9.1 | 8.9 | 8.7 |
+
+Ultra's 16 ms over Balanced at this pose are path tracing's own passes (about 12 ms of the encoders above, the trace the
+most); the raster's world pass costs the same at every level (the cutout pre-pass and colour, step 3). The trace kernel
+(`gi_pixel_trace`, 338 KB of code at Balanced, 452 to 474 KB at Quality and Ultra) spills 1.06 KiB a thread at Balanced,
+1.41 KiB at Quality and 1.50 KiB at Ultra (`graphics-compiler-spill-events`), and unlabeled compute encoders that only Quality
+and Ultra run spill 0.5 to 1.3 KiB. PTGI.md (11 December) found the trace bound by memory latency at low occupancy and named
+fewer registers in the trace kernel as worth trying; each level's features add to the spill. That work is in the path
+tracer's kernels, not in Realistic's code: left to them, with these numbers. The cutout pre-pass itself
+(`shade_own_cpre_fs`) takes as many shader samples as the cutout colour draw (each of its 3.8 fragments a pixel marches the
+parallax before the alpha test), but the world pass with it costs what the plain frame's alpha-tested one does.
+
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 
 - **Why.** Complementary's signature (shader bible E12; pack comparison, tier 1 item 2): without a labPBR pack the whole PBR
