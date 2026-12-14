@@ -279,9 +279,13 @@ device set to this GPU's registry ID), and the samples carry one PC per shader (
 So step 0's inference doesn't hold as written: the GI variant neither spills more nor has more code. Still open are
 occupancy (registers used without spilling) and the memory side of the pack's taps, which only the counters or Xcode's
 pipeline statistics show. For those, the mod can now write one frame as a `.gputrace`:
-`-Dmcopt.metal.gpuCapture=PATH` with `-Dmcopt.metal.trace=PHASE+N` (the submit it captures) and `MTL_CAPTURE_ENABLED=1` in
-the game's environment (`mcbench-run --env MTL_CAPTURE_ENABLED=1`); the path-traced frame at the still pose is 1.5 GB. Xcode's
-Metal debugger replays it.
+`-Dmcopt.metal.gpuCapture=PATH` with `-Dmcopt.metal.trace=PHASE+N` (the first submit it captures) and `MTL_CAPTURE_ENABLED=1`
+in the game's environment (`mcbench-run --env MTL_CAPTURE_ENABLED=1`). It takes `-Dmcopt.metal.gpuCaptureSubmits` submits
+(2): a frame is more than one submit, and the first captures took one, which held only the culling and the present, no
+world pass (Xcode: 0.36 ms of GPU time, `frag_cull_s8` and `xdr_present_fs`). With two the path-traced capture at the still
+pose is 1.7 GB, and its command stream has every pass (`own solid`, `own cutout`, the GI passes, ...; `strings` on the
+bundle's `capture` file lists the encoder labels without Xcode). Xcode's Metal debugger replays it: Performance lists each
+pipeline's cost, SIMD groups, allocated registers and spilled bytes.
 
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 

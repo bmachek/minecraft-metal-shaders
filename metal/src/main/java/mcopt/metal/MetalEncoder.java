@@ -44,8 +44,13 @@ final class MetalEncoder implements CommandEncoderBackend {
 	 * -Dmcopt.metal.trace=N prints every encoder operation of submit N, the tool for finding pass boundaries worth removing,
 	 * and the average per-encoder GPU time of submits N to N + PROFILE_FRAMES - 1. Traced runs are a few % slower; don't bench them.
 	 */
-	/** -Dmcopt.metal.gpuCapture=PATH (measurement, needs MTL_CAPTURE_ENABLED=1): the traced submit as a .gputrace (mcmetal.m). */
+	/**
+	 * -Dmcopt.metal.gpuCapture=PATH (measurement, needs MTL_CAPTURE_ENABLED=1): the traced submit and the next ones as a .gputrace
+	 * (mcmetal.m), -Dmcopt.metal.gpuCaptureSubmits of them (2). A frame takes more than one submit: one alone may hold only the
+	 * culling and the present, without the world pass.
+	 */
 	private static final @Nullable String GPU_CAPTURE = System.getProperty("mcopt.metal.gpuCapture");
+	private static final int GPU_CAPTURE_SUBMITS = Integer.getInteger("mcopt.metal.gpuCaptureSubmits", 2);
 	private static long TRACE_SUBMIT = TracePhase.fixed(); // -Dmcopt.metal.trace=N, or PHASE+N (TracePhase) once the bench reaches it
 	/** -Dmcopt.own.int.encLog (measurement only, with frameLog): GPU timestamps on every submit, each encoder logged (FrameLog's enclog.csv). */
 	private static final boolean ENC_LOG = Boolean.getBoolean("mcopt.own.int.encLog");
@@ -263,7 +268,7 @@ final class MetalEncoder implements CommandEncoderBackend {
 		if (TracePhase.PHASE != null && TRACE_SUBMIT < 0 && TracePhase.in()) TRACE_SUBMIT = this.submitIndex + TracePhase.OFFSET;
 		if (TRACE_SUBMIT >= 0) Native.rpLog(this.submitIndex == TRACE_SUBMIT);  // (measurement: the traced submit's render encoders, mcmetal.m rpLog)
 		if (GPU_CAPTURE != null && TRACE_SUBMIT >= 0 && this.submitIndex == TRACE_SUBMIT) Native.gpuCapture(GPU_CAPTURE);
-		if (GPU_CAPTURE != null && TRACE_SUBMIT >= 0 && this.submitIndex == TRACE_SUBMIT + 1) Native.gpuCapture(null);
+		if (GPU_CAPTURE != null && TRACE_SUBMIT >= 0 && this.submitIndex == TRACE_SUBMIT + GPU_CAPTURE_SUBMITS) Native.gpuCapture(null);
 		if (mcopt.metal.cpu.Cpu.FENCE_STATS) mcopt.metal.cpu.Cpu.fenceTick(this.submitIndex); // opt-in
 		this.afterThisFrame = new ArrayList<>();
 		this.encoderIndex = 0;

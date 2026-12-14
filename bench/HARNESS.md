@@ -359,8 +359,9 @@ panel = 1920x1080 framebuffer (the user's external XZ3020 1920x1080@144 monitor 
 - **Below the encoder profile** (2026-12-14, docs/dev/REALISTIC.md "step 1"): `xcrun xctrace record --attach <game pid>`
   with a Metal System Trace template whose recording state says `shaderprofiler=true` (`tools/gputrace/`) gives GPU time per encoder, each
   shader's code size and the compiler's spill bytes per encoder; the hardware counters don't come out on M4 Pro / macOS
-  27.2. One frame for Xcode's Metal debugger: `--env MTL_CAPTURE_ENABLED=1` and `--jvm "-Dmcopt.metal.trace=AB1+150
-  -Dmcopt.metal.gpuCapture=/path/x.gputrace"` (1.5 GB with path tracing and a 64x pack).
+  27.2. A frame for Xcode's Metal debugger: `--env MTL_CAPTURE_ENABLED=1` and `--jvm "-Dmcopt.metal.trace=AB1+150
+  -Dmcopt.metal.gpuCapture=/path/x.gputrace"` (two submits, 1.7 GB with path tracing and a 64x pack; one submit alone may
+  hold no world pass). `strings x.gputrace/capture` lists the captured encoders' labels.
 
 ## Baselines (M0)
 
