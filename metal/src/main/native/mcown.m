@@ -628,8 +628,12 @@ static id<MTLFunction> ownStageMake(Own *w, id<MTLLibrary> lib, NSString *name, 
 // mcopt-shade: kind bit 10 (K_WPRE, issue #109): the water's depth pre-pass, the translucent layer's draws with
 // terrain_own.metal's shade_own_wpre_fs (no colour written; ownAttachments), issued before their colour
 #define OWN_K_WPRE (1 << 10)
+// (Realistic phase 4, path tracing made affordable: OwnFrag's cutoutPre) a cutout draw's depth pre-pass, no colour, terrain_own.metal
+// shade_own_cpre_fs; and the cutout's colour after it, with no alpha test (SO_CEQ; drawn with depth EQUAL, kind bit 6)
+#define OWN_K_CPRE (1 << 9)
+#define OWN_K_CEQ (1 << 8)
 static NSString *ownShadeFsName(int kind) {
-	return (kind & OWN_K_WPRE) ? @"shade_own_wpre_fs" : @"shade_own_fs";
+	return (kind & OWN_K_WPRE) ? @"shade_own_wpre_fs" : (kind & OWN_K_CPRE) ? @"shade_own_cpre_fs" : @"shade_own_fs";
 }
 
 static id<MTLFunction> ownStage(Own *w, int kind, int vertex, int shadeHdr, char *err, int errCap) {
@@ -656,7 +660,7 @@ static id<MTLFunction> ownStage(Own *w, int kind, int vertex, int shadeHdr, char
 		rev, tight, posonly, occA, occB, (kind >> 29) & 1, oracle, fogvert, fogvertAll, fogvertT, qflat, group ? @" g" : @"", sway ? @" s" : @""];
 	if (shadeHdr && !vertex) key = [key stringByAppendingFormat:@" hdr%d k%d%@%@", shadeHdr, (shadeHdr & 2) ? w->shadeKey : 0,
 		(shadeHdr & 2) && ((unsigned) kind >> 31) ? @" wf" : @"",  // (mcopt-shade; 1.2.9: wf the far water, kind bit 31)
-		(shadeHdr & 2) && (kind & OWN_K_WPRE) ? @" wpre" : @""];
+		(shadeHdr & 2) && (kind & OWN_K_WPRE) ? @" wpre" : (shadeHdr & 2) && (kind & OWN_K_CPRE) ? @" cpre" : (shadeHdr & 2) && (kind & OWN_K_CEQ) ? @" ceq" : @""];
 	id<MTLFunction> fn = w->functions[key];
 	if (fn) return fn;
 	NSError *e = nil;
@@ -751,6 +755,10 @@ static id<MTLFunction> ownStageMake(Own *w, id<MTLLibrary> lib, NSString *name, 
 			bool translucentGi = true;  // (the light volume for translucent surfaces, terrain_own.metal TRANSLUCENT_GI_SET)
 			[cv setConstantValue:&translucentGi type:MTLDataTypeBool atIndex:66];
 		}
+		if ((shadeHdr & 2) && (kind & OWN_K_CEQ)) {
+			bool ceq = true;  // (the cutout's colour after its depth pre-pass: no alpha test, terrain_own.metal SO_CEQ_SET)
+			[cv setConstantValue:&ceq type:MTLDataTypeBool atIndex:60];
+		}
 		if ((shadeHdr & 2) && ((unsigned) kind >> 31)) {
 			bool wfar = true;  // (mcopt-shade 1.2.9: kind bit 31, the far water draw: terrain_own.metal SO_WFAR)
 			[cv setConstantValue:&wfar type:MTLDataTypeBool atIndex:41];
@@ -765,6 +773,7 @@ static id<MTLFunction> ownStageMake(Own *w, id<MTLLibrary> lib, NSString *name, 
 // (5: sampled at a computed level), 6 the cutout depth pre-pass; the rest solid (0, 2 flat, 4 level, 8-10 the A1 solid variants).
 static NSString *ownLayerName(int kind) {
 	int k = kind & 15;
+	if (kind & OWN_K_CPRE) return @"own cutout depth";  // (cutoutPre: the depth pre-pass, then "own cutout" its colour)
 	return k == 3 ? @"own translucent" : k == 1 || k == 5 || k == 6 ? @"own cutout" : @"own solid";
 }
 
@@ -774,7 +783,7 @@ static void ownAttachments(MTLRenderPipelineDescriptor *pd, int cutout, int colo
 	for (int c = 0; c < colorCount; c++) {
 		if (colors[c] == MTLPixelFormatInvalid) continue;
 		pd.colorAttachments[c].pixelFormat = colors[c];
-		pd.colorAttachments[c].writeMask = (c == 0 || capture) && (cutout & 15) != 6 && !(cutout & ((1 << 30) | (1 << 10))) ? MTLColorWriteMaskAll  // (bit 10: OWN_K_WPRE)
+		pd.colorAttachments[c].writeMask = (c == 0 || capture) && (cutout & 15) != 6 && !(cutout & ((1 << 30) | (1 << 10) | (1 << 9))) ? MTLColorWriteMaskAll  // (bits 10, 9: OWN_K_WPRE, OWN_K_CPRE)
 			: MTLColorWriteMaskNone;
 		if (c == 0 && (cutout & 15) == 3) {
 			// vanilla's BlendFunction.TRANSLUCENT
@@ -1161,23 +1170,30 @@ int mco_shade_prewarm_gi(Own *w, id<MTLLibrary> lib, int translucent) {
 		bool alone = x == combos;
 		if ((part == 2 && x != 0 && !alone) || (part == 4 && (x == 0 || alone))) return;
 		MTLPixelFormat colors[MAX_COLORS] = {k->colors[0], MTLPixelFormatRGBA16Float, MTLPixelFormatR32Float, MTLPixelFormatRGBA16Float};
+		// (a cutout layout's capture twin: also its depth pre-pass and its colour after it, OwnFrag's cutoutPre, drawn only while
+		// path tracing runs; the vertex stage is the same function for all three)
+		int kinds[3] = {k->cutout, k->cutout | OWN_K_CPRE, k->cutout | OWN_K_CEQ};
+		int nk = !alone && (k->cutout & 15) == 1 ? 3 : 1;
 		@autoreleasepool {
 			NSError *e = nil;
 			id<MTLFunction> vs = ownStageMake(w, w->library, @"own_vs", k->cutout, 1, 0, &e);
-			id<MTLFunction> fs = vs ? ownStageMake(w, lib, ownShadeFsName(k->cutout), k->cutout, 0, alone ? 1 | 2 : 1 | 2 | 4 | extras[x], &e) : nil;
-			if (vs && fs) {
-				MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor new] autorelease];
-				pd.label = ownLayerName(k->cutout);
-				pd.vertexFunction = vs;
-				pd.fragmentFunction = fs;
-				if (alone) ownAttachments(pd, k->cutout, k->colorCount, k->colors, k->depth, false);
-				else ownAttachments(pd, k->cutout, 4, colors, k->depth, true);
-				id<MTLRenderPipelineState> pso = [w->ctx->device newRenderPipelineStateWithDescriptor:pd error:&e];
-				if (pso) atomic_fetch_add(&built, 1);
-				[pso release];
+			for (int j = 0; j < nk && vs; j++) {
+				id<MTLFunction> fs = ownStageMake(w, lib, ownShadeFsName(kinds[j]), kinds[j], 0, alone ? 1 | 2 : 1 | 2 | 4 | extras[x], &e);
+				if (fs) {
+					MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor new] autorelease];
+					pd.label = ownLayerName(kinds[j]);
+					pd.vertexFunction = vs;
+					pd.fragmentFunction = fs;
+					if (alone) ownAttachments(pd, kinds[j], k->colorCount, k->colors, k->depth, false);
+					else ownAttachments(pd, kinds[j], 4, colors, k->depth, true);
+					id<MTLRenderPipelineState> pso = [w->ctx->device newRenderPipelineStateWithDescriptor:pd error:&e];
+					if (pso) atomic_fetch_add(&built, 1);
+					[pso release];
+				}
+				[fs release];
+				e = nil;
 			}
 			[vs release];
-			[fs release];
 		}
 	});
 	free(seen);
@@ -1323,6 +1339,32 @@ int mco_draw(Own *w, Enc *enc, int cutout, const void *frame, int frameLength, i
 			if (err && errCap > 0) err[0] = 0;
 			wpreHas = 0;
 			return 0;
+		}
+	}
+	// (cutoutPre) the cutout's depth pre-pass: only with this frame's shaded opaque stage and a library that has shade_own_cpre_fs. A
+	// pre-pass that can't be drawn is said once and skipped, and the colour draws after it (OWN_K_CEQ) are then the plain alpha-tested
+	// cutout draws they replace, until the library changes: never a colour draw with EQUAL and no alpha test against no pre-pass.
+	static id cpreLib;
+	static int cpreKey, cpreHas;
+	if (cutout & (OWN_K_CPRE | OWN_K_CEQ)) {
+		if (cpreLib != w->shadeLib[0] || cpreKey != w->shadeKey) {
+			cpreLib = w->shadeLib[0];
+			cpreKey = w->shadeKey;
+			cpreHas = w->shade && w->shadeLib[0] && [w->shadeLib[0].functionNames containsObject:@"shade_own_cpre_fs"];
+		}
+		int hdrT = enc->colorCount > 0 && enc->colors[0]
+			&& (enc->colors[0].pixelFormat == MTLPixelFormatRGBA16Float || enc->colors[0].pixelFormat == MTLPixelFormatRG11B10Float);
+		int usable = cpreHas && (cutout & 15) == 1 && hdrT == w->shadeHdrLib;
+		if ((cutout & OWN_K_CPRE) && usable && !ownPipeline(w, enc, cutout, err, errCap)) {
+			fprintf(stderr, "mcopt-own: no pipeline for the cutout's depth pre-pass (%s): cutout is drawn alpha-tested\n", err && errCap > 0 ? err : "");
+			if (err && errCap > 0) err[0] = 0;
+			cpreHas = usable = 0;
+		}
+		if (!usable) {
+			if (cutout & OWN_K_CPRE) return 0;
+			cutout &= ~OWN_K_CEQ;  // (the plain cutout draw: its own alpha test, depth GREATER_EQUAL, no bias)
+			equal = bias = 0;
+			bound = 0;
 		}
 	}
 	id<MTLRenderPipelineState> pso = ownPipeline(w, enc, cutout, err, errCap);

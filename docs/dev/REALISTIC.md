@@ -11,7 +11,7 @@ The photographic end of the engine, for play with a labPBR resource pack. It is 
 | 3b | natural terrain in the mesher (slopes for steps; render only, collision stays blocky) | done, seen in the game (user's choice 2026-12-07: this rather than full marching cubes); off in `profile=realistic` since 2026-12-08 (user's choice: cubes with rounded edges, phase 2) |
 | 3c | smooth shading of the natural terrain (corner normals in the quad records, vanilla's cube AO out on the slopes) | done, seen and timed in the game; only with 3b, so off with it |
 | 3d | parallax occlusion mapping with the labPBR height, with its own shadows | done, seen and timed in the game |
-| 4 | hardware ray tracing on Ultra (spike first; branch `realistic/rt`) | spike done (full path tracing measured); 4a traced sun and 4b block-light shadows in (off by default); path tracing made affordable: its cost found in the world pass's cutout pipelines under the GI variant (Xcode replay; not spills, not registers), cause open |
+| 4 | hardware ray tracing on Ultra (spike first; branch `realistic/rt`) | spike done (full path tracing measured); 4a traced sun and 4b block-light shadows in (off by default); path tracing made affordable: the cutout's depth pre-pass under path tracing (route 64.5 -> 29.6 ms at Balanced, off 30.3; forest 55 -> 28, off 23) |
 | B | built-in materials: vanilla blocks shine without a pack (branch `realistic/builtin-materials`) | done, seen and timed in the game |
 | C | contact shadows and specular occlusion from the GTAO pass (branch `realistic/light`) | done, seen and timed in the game |
 | land | the phases above merged onto `main` (branch `realistic/land`, 2026-12-13) | done, seen and timed in the game, path tracing checked |
@@ -331,9 +331,40 @@ the longer, less overlapped shader shows in full. Xcode's cost graph puts all of
 
 The usual answer on a tile-based GPU is a depth pre-pass for cutout (alpha-tested depth only, then the colour with depth
 EQUAL and no alpha test, shaded once a pixel like solid). The frag path has one as an order (`-Dmcopt.own.frag.order=bpre`,
-OwnFrag), but it doesn't work under shading: the pre-pass kind (6) gets `shade_own_fs` without its alpha test
-(mcown.m ownStageMake: `cut` is false for 6), the colour pass keeps the alpha test, and uocc (on in every shaded profile up
-to 6 MP on this GPU) forces the vanilla order.
+OwnFrag), but not for this: its colour pass keeps the alpha test (so it stays alpha-tested), its pre-pass (kind 6) takes the
+base library's `own_fs_alpha`, whose alpha is not the shaded stage's (its own sampling without the gradients' mip scale,
+no parallax, the chunk fade mixed in), and uocc (on in every shaded profile up to 6 MP on this GPU) forces the vanilla
+order.
+
+### Path tracing made affordable, step 3: the cutout's depth pre-pass (2026-12-14)
+
+While path tracing's capture pass runs (`ShadeTerrain.giVariant`), OwnFrag draws each cutout list twice: its depth with the
+alpha test and no colour (terrain_own.metal `shade_own_cpre_fs`, mcown.m `OWN_K_CPRE`), then its colour with depth EQUAL
+and no alpha test (`OWN_K_CEQ`, function constant 60 `SO_CEQ`), both with a one-unit depth bias. The bias keeps cutout
+winning its depth ties with solid (also with a solid unit uocc's phase B draws after it) and lets the colour meet its
+pre-pass's depth exactly. The pre-pass stage repeats `shade_own_fs`'s alpha decision (texture coordinates, parallax, RGSS or
+the gradients with the mip scale, the vertex colour's alpha), so the coverage is unchanged. It covers every place the frag
+path draws cutout in the vanilla order: uocc's phase A (each bank after splitNear's test), phase B, and the order without
+uocc. A pre-pass that can't be drawn (no stage in the library, no pipeline) is said once, and the colour draws are then the
+plain alpha-tested ones. The pipelines are prewarmed with path tracing's layouts (`mco_shade_prewarm_gi`).
+`mcopt.shade.ptgi.test.cutoutPre` (true, live) switches it; without path tracing nothing changes.
+
+Runs `ptpre1` to `ptpre3` (M4 Pro, 3024x1964, as step 0; GPU ms a frame, alternated in one run):
+
+| where | without (as before) | with | path tracing off |
+|---|---|---|---|
+| the overview, still (`ptpre1`) | 92.7, 90.4, 90.4 | 34.3, 33.9, 34.2 | 35.5 |
+| the forest close-up, still (`ptpre2`) | 55.0, 54.2, 54.7 | 28.0, 27.7, 27.8 | 22.8 |
+| the route, moving (`ptpre3`, final build, medians of 3) | 64.5 | 29.6 | 30.3 |
+| the forest close-up, final build (`ptpre3`) | 53.4 | 27.5 | |
+
+The picture, shots in the same runs, PSNR against "without": the overview with 41.9 dB, "without" again 41.6; the forest
+close-up 40.6 against 40.9 (path tracing off: 28.9, so the traced light is there); the shore 34.1 against 33.3 (off 32.8).
+The differences are in the water and a swaying plant; the alpha edges of leaves and crossed grass are the same.
+
+So path tracing at Balanced costs about 5 ms over the plain frame at the forest close-up instead of 32, and about nothing at
+the overview and on the route. There the plain frame's own alpha-tested cutout costs about what path tracing does, because
+the plain frame draws its cutout alpha-tested as before; the pre-pass would help it too, but it is left to path tracing.
 
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 
