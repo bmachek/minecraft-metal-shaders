@@ -11,7 +11,7 @@ The photographic end of the engine, for play with a labPBR resource pack. It is 
 | 3b | natural terrain in the mesher (slopes for steps; render only, collision stays blocky) | done, seen in the game (user's choice 2026-12-07: this rather than full marching cubes); off in `profile=realistic` since 2026-12-08 (user's choice: cubes with rounded edges, phase 2) |
 | 3c | smooth shading of the natural terrain (corner normals in the quad records, vanilla's cube AO out on the slopes) | done, seen and timed in the game; only with 3b, so off with it |
 | 3d | parallax occlusion mapping with the labPBR height, with its own shadows | done, seen and timed in the game |
-| 4 | hardware ray tracing on Ultra (spike first; branch `realistic/rt`) | spike done (full path tracing measured); 4a traced sun and 4b block-light shadows in (off by default); path tracing made affordable: its cost found in the world pass's GI variant (not spills, Instruments), cause open |
+| 4 | hardware ray tracing on Ultra (spike first; branch `realistic/rt`) | spike done (full path tracing measured); 4a traced sun and 4b block-light shadows in (off by default); path tracing made affordable: its cost found in the world pass's cutout pipelines under the GI variant (Xcode replay; not spills, not registers), cause open |
 | B | built-in materials: vanilla blocks shine without a pack (branch `realistic/builtin-materials`) | done, seen and timed in the game |
 | C | contact shadows and specular occlusion from the GTAO pass (branch `realistic/light`) | done, seen and timed in the game |
 | land | the phases above merged onto `main` (branch `realistic/land`, 2026-12-13) | done, seen and timed in the game, path tracing checked |
@@ -286,6 +286,28 @@ world pass (Xcode: 0.36 ms of GPU time, `frag_cull_s8` and `xdr_present_fs`). Wi
 pose is 1.7 GB, and its command stream has every pass (`own solid`, `own cutout`, the GI passes, ...; `strings` on the
 bundle's `capture` file lists the encoder labels without Xcode). Xcode's Metal debugger replays it: Performance lists each
 pipeline's cost, SIMD groups, allocated registers and spilled bytes.
+
+### Path tracing made affordable, step 2: Xcode's replay of one frame (2026-12-14)
+
+The two captures of step 1 (still pose, M4 Pro, 3024x1964, 64x pack, path tracing at Balanced against off), replayed in
+Xcode 27.2's Metal debugger (Performance, Shaders). Its GPU time for the two submits is 129.5 ms with path tracing, 54.6 ms
+without (the profiled replay, slower than the game; compare the rows). The world pass's own pipelines:
+
+| pipeline | off ms | on ms | off ns per SIMD group | on ns per SIMD group | registers off / on | spilled off / on |
+|---|---|---|---|---|---|---|
+| own cutout | 15.5 | 61.8 | 20 | 97 | 192 / 192 | 176 B / 80 B |
+| own cutout (2) | 3.7 | 28.4 | 10 | 103 | 192 / 192 | 112 B / 80 B |
+| own solid | 4.9 | 4.7 | 42 | 40 | 192 / 192 | 224 B / 96 B |
+| own solid (2) | 1.2 | 1.5 | 26 | 32 | 192 / 192 | 240 B / 96 B |
+| own translucent (3) | 9.1 | 8.7 | 129 | 124 | 192 / 192 | 1.08 / 1.06 KiB |
+| own translucent (4) | 2.3 | 3.8 | 86 | 141 | 192 / 192 | 1.06 / 1.06 KiB |
+
+71 of the 75 ms path tracing adds are the two cutout pipelines (leaves, grass, plants: the alpha-tested ones); solid and
+translucent cost the same with it. Their SIMD groups are fewer with path tracing (0.91 M against 1.12 M), each costs 5 to 10
+times as much. Every terrain pipeline allocates 192 registers in both, so occupancy is not the difference either. The source
+shows no heavy code that only cutout runs with path tracing: the alpha test (`discard_fragment`, terrain_own.metal) comes as
+early in both, and the capture variant's extra outputs (three guides) are cheap and are written by solid too. Open: where the
+time of a cutout fragment goes with the capture pass (Xcode's cost per source line, per-draw limiters).
 
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 
