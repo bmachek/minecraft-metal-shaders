@@ -420,6 +420,11 @@ tracer's kernels, not in Realistic's code: left to them, with these numbers. The
 (`shade_own_cpre_fs`) takes as many shader samples as the cutout colour draw (each of its 3.8 fragments a pixel marches the
 parallax before the alpha test), but the world pass with it costs what the plain frame's alpha-tested one does.
 
+Still to do for a pull request of the pre-pass alone (410ff4b6's code, no Realistic): it applies to upstream main 0f450e86
+without conflicts, builds there, and `validate.sh` passes (`own/check.sh` gives main's own FAIL lines, the same with and
+without it). Its timing there (`profile=indie`, vanilla textures) is not measured yet: run `mainpre1` (2026-12-14, 20:25)
+went to a locked screen (windowed, 1.4 ms a frame in every phase, identical shots) and does not count.
+
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 
 - **Why.** Complementary's signature (shader bible E12; pack comparison, tier 1 item 2): without a labPBR pack the whole PBR
