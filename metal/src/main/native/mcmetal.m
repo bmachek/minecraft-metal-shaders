@@ -493,6 +493,40 @@ static void endBlit(Enc *enc) {
 // the store action endRender picks when it closes (MetalEncoder switches this on for the traced submit).
 static int rpLog = 0;
 void mc_set_rp_log(int on) { rpLog = on; }
+
+// Measurement (-Dmcopt.metal.gpuCapture=PATH with -Dmcopt.metal.trace's submit): that one frame, every queue of the device,
+// into PATH (a .gputrace for Xcode's Metal debugger: per-pipeline registers, spills, occupancy, time per draw). The process
+// needs MTL_CAPTURE_ENABLED=1 in its environment. path NULL stops the capture. 1: done, < 0: why not (logged).
+int mc_gpu_capture(const char *path) {
+	@autoreleasepool {
+		MTLCaptureManager *m = [MTLCaptureManager sharedCaptureManager];
+		if (!path) {
+			if (!m.isCapturing) return -1;
+			[m stopCapture];
+			fprintf(stdout, "mcopt-metal gpu capture: stopped\n");
+			fflush(stdout);
+			return 1;
+		}
+		if (![m supportsDestination:MTLCaptureDestinationGPUTraceDocument]) {
+			fprintf(stdout, "mcopt-metal gpu capture: no .gputrace destination (MTL_CAPTURE_ENABLED=1 missing?)\n");
+			fflush(stdout);
+			return -2;
+		}
+		MTLCaptureDescriptor *d = [MTLCaptureDescriptor new];
+		d.captureObject = MTLCreateSystemDefaultDevice();
+		d.destination = MTLCaptureDestinationGPUTraceDocument;
+		d.outputURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+		NSError *e = nil;
+		if (![m startCaptureWithDescriptor:d error:&e]) {
+			fprintf(stdout, "mcopt-metal gpu capture: not started: %s\n", e.localizedDescription.UTF8String);
+			fflush(stdout);
+			return -3;
+		}
+		fprintf(stdout, "mcopt-metal gpu capture: started into %s\n", path);
+		fflush(stdout);
+		return 1;
+	}
+}
 static const char *rpLoad(MTLLoadAction a) { return a == MTLLoadActionLoad ? "load" : a == MTLLoadActionClear ? "clear" : "dontCare"; }
 static void rpLogTex(const char *what, int i, id<MTLTexture> t, const char *action) {
 	printf("mcopt-metal rp   %s%d %s %lux%lu fmt %lu %s %s\n", what, i, t.label ? t.label.UTF8String : "?", (unsigned long) t.width,

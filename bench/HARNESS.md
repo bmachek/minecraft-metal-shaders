@@ -356,6 +356,11 @@ panel = 1920x1080 framebuffer (the user's external XZ3020 1920x1080@144 monitor 
   through IPC and failed with "Prism did not start the game within 240 s". On that timeout the runner now ends such a
   Prism (only one whose arguments are `--launch` of a dev instance), so the next run launches normally.
 - Another agent added a third instance, `mcopt DEV-DH` (Distant Horizons; `mcbench-setup-instances --only "mcopt DEV-DH"`).
+- **Below the encoder profile** (2026-12-14, docs/dev/REALISTIC.md "step 1"): `xcrun xctrace record --attach <game pid>`
+  with a Metal System Trace template whose recording state says `shaderprofiler=true` (`tools/gputrace/`) gives GPU time per encoder, each
+  shader's code size and the compiler's spill bytes per encoder; the hardware counters don't come out on M4 Pro / macOS
+  27.2. One frame for Xcode's Metal debugger: `--env MTL_CAPTURE_ENABLED=1` and `--jvm "-Dmcopt.metal.trace=AB1+150
+  -Dmcopt.metal.gpuCapture=/path/x.gputrace"` (1.5 GB with path tracing and a 64x pack).
 
 ## Baselines (M0)
 

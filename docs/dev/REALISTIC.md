@@ -11,7 +11,7 @@ The photographic end of the engine, for play with a labPBR resource pack. It is 
 | 3b | natural terrain in the mesher (slopes for steps; render only, collision stays blocky) | done, seen in the game (user's choice 2026-12-07: this rather than full marching cubes); off in `profile=realistic` since 2026-12-08 (user's choice: cubes with rounded edges, phase 2) |
 | 3c | smooth shading of the natural terrain (corner normals in the quad records, vanilla's cube AO out on the slopes) | done, seen and timed in the game; only with 3b, so off with it |
 | 3d | parallax occlusion mapping with the labPBR height, with its own shadows | done, seen and timed in the game |
-| 4 | hardware ray tracing on Ultra (spike first; branch `realistic/rt`) | spike done (full path tracing measured); 4a traced sun and 4b block-light shadows in (off by default); path tracing made affordable: its cost found in the world pass's GI variant, cause open |
+| 4 | hardware ray tracing on Ultra (spike first; branch `realistic/rt`) | spike done (full path tracing measured); 4a traced sun and 4b block-light shadows in (off by default); path tracing made affordable: its cost found in the world pass's GI variant (not spills, Instruments), cause open |
 | B | built-in materials: vanilla blocks shine without a pack (branch `realistic/builtin-materials`) | done, seen and timed in the game |
 | C | contact shadows and specular occlusion from the GTAO pass (branch `realistic/light`) | done, seen and timed in the game |
 | land | the phases above merged onto `main` (branch `realistic/land`, 2026-12-13) | done, seen and timed in the game, path tracing checked |
@@ -249,6 +249,39 @@ switches. Inference: the GI variant's code (the MCOPT_GI blocks of the shared sh
 crosses a register limit, and the pack's texture taps, which the occupancy hid before, now wait. What would tell: an Xcode GPU
 frame capture of one path-traced frame (the terrain pipelines' registers, spills, occupancy and time per draw, GI variant
 against plain). This is the lever for affordable path tracing under Realistic: the world pass is 60 of the 70 ms it adds.
+
+### Path tracing made affordable, step 1: Instruments on the game (2026-12-14)
+
+**How.** `xcrun xctrace record` (Xcode 27.2) attached to one bench run (the still pose; ab1 without path tracing 35 s, ab2
+Balanced 35 s; 784 and 287 frames in the windows read, 27 and 9.9 fps), with the Metal System Trace template patched: its
+recording state (an `XRInstrumentControlState` in the template's keyed archive) takes `shaderprofiler=true` (the trace's
+summary then says "Shader Timeline: Enabled") and `counterprofile=3` ("Counter Set: Performance Limiters"; 2 Raw Limiters, 4
+Performance Utilizations, 5 Render Basic, 8 Memory 1); `tools/gputrace/template.py` writes it, `tools/gputrace/shaders.py`
+reads the recording per time window. Exported tables: `metal-gpu-intervals` (GPU time per encoder),
+`metal-shader-profiler-shader-list` (each compiled shader's code range, so its size in bytes, and when it was loaded),
+`gpu-shader-profiler-interval` (shader profiler samples: a PC and a duration), `graphics-compiler-spill-events` (per encoder,
+the bytes its pipelines spill). What it doesn't give on this M4 Pro under macOS 27.2: the hardware counters (only "RT Unit
+Active" is recorded, whatever counter set the template names, with or without the shader timeline, also with the counter
+device set to this GPU's registry ID), and the samples carry one PC per shader (its entry), so no time per line.
+
+**Results.**
+
+- Fragment time of the terrain's encoders: about 20 ms per frame without path tracing, 77 with it (27.0 + 42.7 + 7.6).
+- The samples, attributed to shaders by code range and load time (the driver reuses addresses): two of the terrain's GI
+  pipelines take the growth, `shade_own_fs` (5) and (6) with 60.7 and 47.6 sample-ms per frame, against the plain pair (36)
+  and (37) with 13.9 and 10.7; all `shade_own_fs` 164 against 49 (3.3 times).
+- The GI pipelines are smaller: 58.5 and 55.3 KB of code against 64.6 and 61.4 KB.
+- They spill less: the terrain's encoders carry pipelines spilling 224, 240, 176 and 112 bytes (and 64) without path tracing,
+  96 and 80 (and 64) with it.
+- The opaque pipelines' attachments (`ownAttachments`, `mcown.m`): every target written in full, no blending, so nothing that
+  would switch hidden surface removal off.
+
+So step 0's inference doesn't hold as written: the GI variant neither spills more nor has more code. Still open are
+occupancy (registers used without spilling) and the memory side of the pack's taps, which only the counters or Xcode's
+pipeline statistics show. For those, the mod can now write one frame as a `.gputrace`:
+`-Dmcopt.metal.gpuCapture=PATH` with `-Dmcopt.metal.trace=PHASE+N` (the submit it captures) and `MTL_CAPTURE_ENABLED=1` in
+the game's environment (`mcbench-run --env MTL_CAPTURE_ENABLED=1`); the path-traced frame at the still pose is 1.5 GB. Xcode's
+Metal debugger replays it.
 
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 

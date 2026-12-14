@@ -60,6 +60,7 @@ final class Native {
 	private static final MethodHandle BUFFER_LENGTH = fn("mc_buffer_length", true, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle PROFILE_BEGIN = fn("mc_profile_begin", false, JAVA_INT, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle RP_LOG = fn("mc_set_rp_log", false, null, JAVA_INT);
+	private static final MethodHandle GPU_CAPTURE = fn("mc_gpu_capture", false, JAVA_INT, JAVA_LONG);  // -Dmcopt.metal.gpuCapture (mcmetal.m)
 	private static final MethodHandle PROFILE_END = fn("mc_profile_end", false, JAVA_LONG, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle PROFILE_READ = fn("mc_profile_read", false, null, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG);
 	private static final MethodHandle PROFILE_READ_ABS = fn("mc_profile_read_abs", false, null, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG);
@@ -192,6 +193,11 @@ final class Native {
 	static long bufferLength(long buffer) { try { return (long) BUFFER_LENGTH.invokeExact(buffer); } catch (Throwable t) { throw rethrow(t); } }
 	/** Measurement: log every render encoder's load / store actions (the traced submit only). */
 	static void rpLog(boolean on) { try { RP_LOG.invokeExact(on ? 1 : 0); } catch (Throwable t) { throw rethrow(t); } }
+	/** Measurement: start a GPU capture of the whole device into the .gputrace at path, or stop it (path null). 1: done. */
+	static int gpuCapture(@org.jspecify.annotations.Nullable String path) {
+		if (path == null) { try { return (int) GPU_CAPTURE.invokeExact(0L); } catch (Throwable t) { throw rethrow(t); } }
+		try (Arena a = Arena.ofConfined()) { return (int) GPU_CAPTURE.invokeExact(a.allocateFrom(path).address()); } catch (Throwable t) { throw rethrow(t); }
+	}
 	static boolean profileBegin(long enc, int maxEncoders) { try { return (int) PROFILE_BEGIN.invokeExact(enc, maxEncoders) != 0; } catch (Throwable t) { throw rethrow(t); } }
 	static long profileEnd(long enc, long countOut) { try { return (long) PROFILE_END.invokeExact(enc, countOut); } catch (Throwable t) { throw rethrow(t); } }
 	static void profileRead(long ctx, long samples, int count, long out) { try { PROFILE_READ.invokeExact(ctx, samples, count, out); } catch (Throwable t) { throw rethrow(t); } }
