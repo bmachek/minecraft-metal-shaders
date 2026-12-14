@@ -541,6 +541,19 @@ final class ShadeChunkGi {
 		return state == 0 || !valid || !sections.ready() || side != sections.side || sections.backlog() > 8;
 	}
 	static long handle() { return state; }
+	/**
+	 * (realistic, phase 4: ShadeRtScene) The published scene's corner relative to this frame's camera (blocks) and its side, into
+	 * out[0..3]; false (out untouched) while no published scene covers the camera.
+	 */
+	static boolean corner(float[] out) {
+		if (!valid || state == 0) return false;
+		out[0] = (float) (x - cameraX);
+		out[1] = (float) (y - cameraY);
+		out[2] = (float) (z - cameraZ);
+		out[3] = side;
+		return true;
+	}
+
 	static int originX() { return x; }
 	static int originY() { return y; }
 	static int originZ() { return z; }

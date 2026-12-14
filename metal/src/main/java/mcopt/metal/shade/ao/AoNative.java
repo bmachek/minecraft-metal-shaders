@@ -28,7 +28,8 @@ final class AoNative {
 	private static final Linker LINKER = Linker.nativeLinker();
 	private static final MethodHandle NEW = fn("mc_ao_new", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle RENDER = fn("mc_ao_render", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT,
-		JAVA_INT, JAVA_INT);
+		JAVA_INT, JAVA_INT, JAVA_LONG);
+	private static final MethodHandle TRACED = fn("mc_ao_traced", JAVA_INT, JAVA_LONG);
 	private static final MethodHandle FREE = fn("mc_ao_free", null, JAVA_LONG);
 
 	private AoNative() {
@@ -54,10 +55,23 @@ final class AoNative {
 		}
 	}
 
-	/** One frame of AO from depth into the next history (width x height, drawn in liveWidth x liveHeight); returns that history, or 0. */
-	static long render(long enc, long state, long depth, long params, int paramBytes, int width, int height, int liveWidth, int liveHeight) {
+	/**
+	 * One frame of AO from depth into the next history (width x height, drawn in liveWidth x liveHeight); returns that history, or 0.
+	 * scene: path tracing's near scene (GiState*) for the traced sun (phase 4; the params' rt.w asks for it), or 0.
+	 */
+	static long render(long enc, long state, long depth, long params, int paramBytes, int width, int height, int liveWidth, int liveHeight,
+		long scene) {
 		try {
-			return (long) RENDER.invokeExact(enc, state, depth, params, paramBytes, width, height, liveWidth, liveHeight);
+			return (long) RENDER.invokeExact(enc, state, depth, params, paramBytes, width, height, liveWidth, liveHeight, scene);
+		} catch (Throwable t) {
+			throw rethrow(t);
+		}
+	}
+
+	/** (phase 4) Whether the last render traced the sun. */
+	static boolean traced(long state) {
+		try {
+			return (int) TRACED.invokeExact(state) != 0;
 		} catch (Throwable t) {
 			throw rethrow(t);
 		}

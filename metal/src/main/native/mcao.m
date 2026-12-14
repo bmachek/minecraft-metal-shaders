@@ -12,16 +12,31 @@
 //   ao_gtao (raw AO + view depth + contact shadow) -> ao_temporal (filtered, blended with last frame's, into the history ping-pong).
 // Targets: private RenderTarget|ShaderRead RGBA16Float (compressible; AO, view depth, contact shadow) at the size the caller asks for (half the world target).
 // The history written this frame is what the next frame's terrain reads (ShadeAo.frame sets ShadeResources.aoHist to it).
+// (realistic, phase 4: mcopt.shade.rt.sun) With path tracing's near scene given (GiState, mcgi.h; ShadeRtScene keeps it without
+// the path tracer) and AoParams.rt.w > 0: ao_rt_sun first, a compute pass of one hardware shadow ray per pixel into an R16F
+// target that ao_gtao reads. Its pipeline (the library again with SHADE_AO_RT, the cut-out test linked in) is compiled on its
+// first use, so a game that never traces pays nothing for it.
 // Manual retain/release (the dylib builds with -fno-objc-arc).
 #import "mcmetal.h"
+#import "mcgi.h"
 
 int mc_shade_bind_render(id<MTLRenderCommandEncoder> r);
+int mc_shade_bind_compute(id<MTLComputeCommandEncoder> c);
 
 typedef struct {
 	id<MTLLibrary> lib;
 	id<MTLRenderPipelineState> gtao, temporal;
 	id<MTLTexture> raw, hist[2];
 	int width, height, cur;
+	// (phase 4) the traced sun: the source kept for its variant, its pipeline and cut-out handle, the intersection table bound
+	// to the texels it was made for, its target; rtFailed: its compile failed (logged once, never tried again)
+	NSString *source;
+	id<MTLComputePipelineState> rtSun;
+	id<MTLFunctionHandle> rtCutout;
+	id<MTLIntersectionFunctionTable> rtTable;
+	id<MTLBuffer> rtTexels, rtNoTexels;
+	id<MTLTexture> rtOut;
+	int rtFailed, rtTraced;
 } AoState;
 
 static id<MTLRenderPipelineState> aoPso(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *fragment, char *err, int errCap) {
@@ -58,11 +73,13 @@ AoState *mc_ao_new(Ctx *ctx, const char *source, char *err, int errCap) {
 		}
 		AoState *s = calloc(1, sizeof(AoState));
 		s->lib = lib;
+		s->source = [[NSString alloc] initWithUTF8String:source];
 		s->gtao = aoPso(ctx->device, lib, @"ao_gtao", err, errCap);
 		s->temporal = s->gtao ? aoPso(ctx->device, lib, @"ao_temporal", err, errCap) : nil;
 		if (!s->gtao || !s->temporal) {
 			[s->gtao release];
 			[s->temporal release];
+			[s->source release];
 			[lib release];
 			free(s);
 			return NULL;
@@ -79,7 +96,104 @@ void mc_ao_free(AoState *s) {
 	[s->hist[0] release];
 	[s->hist[1] release];
 	[s->lib release];
+	[s->source release];
+	[s->rtSun release];
+	[s->rtCutout release];
+	[s->rtTable release];
+	[s->rtTexels release];
+	[s->rtNoTexels release];
+	[s->rtOut release];
 	free(s);
+}
+
+// (phase 4) The traced sun's pipeline: the AO library again with SHADE_AO_RT, ao_rt_sun with ao_rt_cutout linked in. On failure
+// the reason is logged once and the pass keeps its march alone from then on.
+static int aoRtPrepare(AoState *s, id<MTLDevice> dev) {
+	if (s->rtSun) return 1;
+	if (s->rtFailed) return 0;
+	@autoreleasepool {
+		MTLCompileOptions *o = [[MTLCompileOptions new] autorelease];
+		o.languageVersion = MTLLanguageVersion3_0;
+		o.mathMode = mc_math();
+		NSError *e = nil;
+		NSString *src = [@"#define SHADE_AO_RT 1\n" stringByAppendingString:s->source];
+		id<MTLLibrary> lib = [[dev newLibraryWithSource:src options:o error:&e] autorelease];
+		id<MTLFunction> kernel = lib ? [[lib newFunctionWithName:@"ao_rt_sun"] autorelease] : nil;
+		id<MTLFunction> cutout = lib ? [[lib newFunctionWithName:@"ao_rt_cutout"] autorelease] : nil;
+		if (kernel && cutout) {
+			MTLComputePipelineDescriptor *d = [[MTLComputePipelineDescriptor new] autorelease];
+			d.label = @"mcopt shade: AO traced sun";
+			d.computeFunction = kernel;
+			MTLLinkedFunctions *linked = [[MTLLinkedFunctions new] autorelease];
+			linked.functions = @[cutout];
+			d.linkedFunctions = linked;
+			s->rtSun = [dev newComputePipelineStateWithDescriptor:d options:0 reflection:nil error:&e];
+			if (s->rtSun) s->rtCutout = [[s->rtSun functionHandleWithFunction:cutout] retain];
+		}
+		if (!s->rtSun || !s->rtCutout) {
+			fprintf(stderr, "[mcopt] shade: traced sun unavailable: %s\n", e ? e.localizedDescription.UTF8String : "missing function");
+			[s->rtSun release];
+			s->rtSun = nil;
+			s->rtFailed = 1;
+			return 0;
+		}
+		s->rtNoTexels = [dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+		fprintf(stderr, "[mcopt] shade: traced sun on (hardware shadow rays at half resolution)\n");
+		return 1;
+	}
+}
+
+// (phase 4) Encodes ao_rt_sun on cb against gi's published scene; returns its target, or nil (nothing traced: no scene yet,
+// the pipeline failed). The scene, its section structures and texels stay alive until cb completes: a later publication
+// releases them on the render thread while this frame may still be on the GPU.
+static id<MTLTexture> aoRtSun(AoState *s, id<MTLCommandBuffer> cb, id<MTLDevice> dev, GiState *gi, id<MTLTexture> depth,
+	const void *params, int paramBytes, int width, int height, int liveW, int liveH) {
+	GiScene *g = &gi->current;
+	if (!g->scene || !aoRtPrepare(s, dev)) return nil;
+	if (!s->rtOut || (int) s->rtOut.width != width || (int) s->rtOut.height != height) {
+		[s->rtOut release];
+		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:width height:height mipmapped:NO];
+		td.storageMode = MTLStorageModePrivate;
+		td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+		s->rtOut = [dev newTextureWithDescriptor:td];
+		s->rtOut.label = @"mcopt shade: AO traced sun";
+		if (!s->rtOut) return nil;
+	}
+	id<MTLBuffer> texels = g->texels ? g->texels : s->rtNoTexels;
+	if (!s->rtTable || s->rtTexels != texels) {
+		MTLIntersectionFunctionTableDescriptor *td = [[MTLIntersectionFunctionTableDescriptor new] autorelease];
+		td.functionCount = 1;
+		id<MTLIntersectionFunctionTable> table = [s->rtSun newIntersectionFunctionTableWithDescriptor:td];
+		if (!table) return nil;
+		[table setFunction:s->rtCutout atIndex:0];
+		[table setBuffer:texels offset:0 atIndex:0];
+		[s->rtTable release];
+		[s->rtTexels release];
+		s->rtTable = table;
+		s->rtTexels = [texels retain];
+	}
+	int w = liveW > 0 ? MIN(liveW, width) : width, h = liveH > 0 ? MIN(liveH, height) : height;
+	id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+	c.label = @"mcopt shade: AO traced sun";
+	[c setComputePipelineState:s->rtSun];
+	mc_shade_bind_compute(c);
+	[c setBytes:params length:paramBytes atIndex:0];
+	[c setAccelerationStructure:g->scene atBufferIndex:1];
+	[c setIntersectionFunctionTable:s->rtTable atBufferIndex:2];
+	[c setTexture:depth atIndex:0];
+	[c setTexture:s->rtOut atIndex:1];
+	for (id<MTLAccelerationStructure> leaf in g->leaves) [c useResource:leaf usage:MTLResourceUsageRead];
+	[c useResource:texels usage:MTLResourceUsageRead];
+	[c dispatchThreads:MTLSizeMake((NSUInteger) w, (NSUInteger) h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+	[c endEncoding];
+	NSArray *keep = [[NSArray alloc] initWithObjects:g->scene, g->leaves ? g->leaves : @[], texels, s->rtSun, s->rtTable, nil];
+	[cb addCompletedHandler:^(id<MTLCommandBuffer> done) { [keep release]; }];
+	return s->rtOut;
+}
+
+// (phase 4) 1 if the last mc_ao_render traced the sun (ShadeAo: the terrain then takes the contact channel at full strength).
+int mc_ao_traced(AoState *s) {
+	return s && s->rtTraced;
 }
 
 static id<MTLTexture> aoTarget(id<MTLDevice> dev, int w, int h, NSString *label) {
@@ -119,9 +233,11 @@ static void aoPass(id<MTLCommandBuffer> cb, id<MTLTexture> out, id<MTLRenderPipe
 // One frame of AO from depth (the main depth) into the next history target, width x height (the AO targets' size; they are
 // remade when it changes, and the history is then invalid: AoParams.temporal.z must be 0 that frame). Returns the history
 // texture written (an MTLTexture*, owned by the state: valid until the size changes or mc_ao_free), or 0.
+// gi: path tracing's near scene for the traced sun (phase 4), or NULL; params' rt.w (byte 92) asks for it.
 uint64_t mc_ao_render(Enc *enc, AoState *s, id<MTLTexture> depth, const void *params, int paramBytes, int width, int height, int liveW,
-	int liveH) {
-	if (!enc || !s || !depth || width <= 0 || height <= 0) return 0;
+	int liveH, GiState *gi) {
+	if (!enc || !s || !depth || width <= 0 || height <= 0 || paramBytes > 256) return 0;
+	s->rtTraced = 0;
 	@autoreleasepool {
 		id<MTLDevice> dev = enc->ctx->device;
 		if (!s->raw || s->width != width || s->height != height) {
@@ -139,7 +255,16 @@ uint64_t mc_ao_render(Enc *enc, AoState *s, id<MTLTexture> depth, const void *pa
 		id<MTLCommandBuffer> cb = mc_frame_cmd(enc);
 		if (!cb) return 0;
 		int prev = s->cur, next = 1 - s->cur;
-		aoPass(cb, s->raw, s->gtao, @"mcopt shade: AO (GTAO)", params, paramBytes, depth, nil, nil, liveW, liveH);
+		// (phase 4) the traced sun first; without it ao_gtao must not read its slot (rt.w = 0), which gets a texture of the
+		// right type that this frame does not write
+		float p[64];
+		memcpy(p, params, (size_t) paramBytes);
+		id<MTLTexture> traced = nil;
+		if (gi && paramBytes >= 112 && p[23] > 0.0f) traced = aoRtSun(s, cb, dev, gi, depth, p, paramBytes, width, height, liveW, liveH);
+		if (!traced && paramBytes >= 112) p[23] = 0.0f;
+		s->rtTraced = traced != nil;
+		params = p;
+		aoPass(cb, s->raw, s->gtao, @"mcopt shade: AO (GTAO)", params, paramBytes, depth, traced ? traced : s->hist[prev], nil, liveW, liveH);
 		aoPass(cb, s->hist[next], s->temporal, @"mcopt shade: AO temporal", params, paramBytes, s->raw, s->hist[prev], depth, liveW, liveH);
 		s->cur = next;
 		return (uint64_t) s->hist[next];

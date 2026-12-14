@@ -18,6 +18,8 @@ public final class ShadePathGi {
 	private static volatile ClientLevel world;
 	private static volatile boolean running;
 	private static boolean failed;
+	/** (realistic, phase 4) ShadeChunkGi.frame ran this frame, path tracing or the near scene alone (sceneThisFrame). */
+	private static boolean sceneThisFrame;
 	/** What keeps path tracing off (blocker): nothing, this GPU, a missing hook or the shaders' fallback, HDR off, Improved lighting off. */
 	private static final int NONE = 0, DEVICE = 1, HOOKS = 2, NO_HDR = 3, LIGHTING = 4;
 	private static int device; // hardware ray tracing of the Apple9 family: 1 yes, -1 no, 0 not asked yet
@@ -106,6 +108,7 @@ public final class ShadePathGi {
 
 	/** ShadeFrameUpdater, every frame: nothing from path tracing reaches the frame loop (an error turns it off, fail). */
 	static void frame(long ctx, ClientLevel level, ShadeFrame frame) {
+		sceneThisFrame = false;
 		boolean on = false;
 		try {
 			on = Live.b(KEY, false);
@@ -126,13 +129,19 @@ public final class ShadePathGi {
 		tell();
 		if (world != null && world != level) close();
 		boolean enabled = enabled();
-		if (level == null || !enabled) {
+		// (realistic, phase 4) a raster pass traces rays of its own (ShadeRtScene): the near scene alone, without the path tracer
+		boolean sceneOnly = !enabled && level != null && ShadeRtScene.wanted() && sceneBlocker() == NONE;
+		if (level == null || !enabled && !sceneOnly) {
 			if (!enabled) GiWarmUp.cancel(); // Returning to the title with PTGI enabled keeps the warm-up.
 			if (world != null || failed) close();
 			ShadeGiQuality.idle(); // (the quality level's knobs back as found: one boolean while nothing was written)
 			return;
 		}
 		if (failed) return;
+		if (sceneOnly) {
+			sceneOnlyFrame(ctx, level, frame);
+			return;
+		}
 		GiWarmUp.inWorld();
 		// Keep the last scene while an unsupported medium is visible. Dimension changes use a new ClientLevel.
 		boolean supportedDimension = frame.dimension == ShadeFrame.DIM_OVERWORLD || frame.dimension == ShadeFrame.DIM_NETHER
@@ -150,6 +159,7 @@ public final class ShadePathGi {
 			ShadePixelGi.taaSource();
 			GiWarmUp.startUp(); // (the session's start-up window: the tracer's preparation at user-initiated until traced light)
 			ShadeChunkGi.frame(ctx, level, frame);
+			sceneThisFrame = true;
 			ShadePixelGi.prepare(ctx);
 			ShadeFarGi.frame(ctx, level, frame);
 			running = true;
@@ -159,6 +169,43 @@ public final class ShadePathGi {
 			fail(e);
 		}
 		ShadeGiTimings.cpuAdd(cpu);
+	}
+
+	/**
+	 * (realistic, phase 4) The near scene alone for ShadeRtScene's passes: path tracing's own passes and quality knobs stay off
+	 * (closed if path tracing was on until now), the scene follows the camera and the block edits as it does for path tracing.
+	 * In a medium or dimension the scene does not cover it is kept but not offered (sceneThisFrame stays false).
+	 */
+	private static void sceneOnlyFrame(long ctx, ClientLevel level, ShadeFrame frame) {
+		GiWarmUp.cancel();
+		ShadeGiQuality.idle();
+		if (running) {
+			running = false;
+			quietly(ShadePixelGi::close);
+			quietly(ShadeFarGi::close);
+		}
+		boolean supportedDimension = frame.dimension == ShadeFrame.DIM_OVERWORLD || frame.dimension == ShadeFrame.DIM_NETHER
+			|| (frame.dimension == ShadeFrame.DIM_END && mcopt.metal.shade.dims.ShadeDims.on());
+		boolean supportedMedium = frame.fogType == ShadeFrame.FOG_AIR || frame.fogType == ShadeFrame.FOG_WATER;
+		if (!supportedDimension || !supportedMedium) return;
+		world = level;
+		try {
+			ShadeChunkGi.frame(ctx, level, frame);
+			sceneThisFrame = true;
+		} catch (Throwable e) {
+			fail(e);
+		}
+	}
+
+	/** The near scene followed this frame's camera (ShadeRtScene: its corner is relative to this frame's camera). */
+	static boolean sceneThisFrame() {
+		return sceneThisFrame && !failed;
+	}
+
+	/** What keeps the near scene alone from existing: as blocker, without path tracing's need for Improved lighting. */
+	private static int sceneBlocker() {
+		int b = blocker();
+		return b == LIGHTING ? NONE : b;
 	}
 
 	/** Dirty callbacks can arrive before entering a world or between rendered frames. */

@@ -107,6 +107,8 @@ public class ShadeMslDump {
 		Files.writeString(out.resolve("dof.metal"), ShadeMsl.prelude() + ShadeMsl.resource("dof.metal"));
 		// (realistic) GTAO and the contact shadows, as ShadeAo.init assembles them
 		Files.writeString(out.resolve("ao.metal"), ShadeMsl.prelude() + "\n" + ShadeMsl.resource("ao.metal"));
+		// (realistic, phase 4) the same with the traced sun's kernel and cut-out test, as mcao.m aoRtPrepare compiles it
+		Files.writeString(out.resolve("ao_rt.metal"), "#define SHADE_AO_RT 1\n" + ShadeMsl.prelude() + "\n" + ShadeMsl.resource("ao.metal"));
 		// the water module's own passes (wave bake, SSR coarse depth): ShadeWater.library
 		Files.writeString(out.resolve("water_passes.metal"), ShadeMsl.post() + mcopt.metal.shade.water.ShadeWater.prelude());
 		// M3 weather: the puddle/snow noise bake (ShadeWeather.bakeNoise)

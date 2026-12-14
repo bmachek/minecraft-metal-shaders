@@ -11,7 +11,7 @@ The photographic end of the engine, for play with a labPBR resource pack. It is 
 | 3b | natural terrain in the mesher (slopes for steps; render only, collision stays blocky) | done, seen in the game (user's choice 2026-12-07: this rather than full marching cubes); off in `profile=realistic` since 2026-12-08 (user's choice: cubes with rounded edges, phase 2) |
 | 3c | smooth shading of the natural terrain (corner normals in the quad records, vanilla's cube AO out on the slopes) | done, seen and timed in the game; only with 3b, so off with it |
 | 3d | parallax occlusion mapping with the labPBR height, with its own shadows | done, seen and timed in the game |
-| 4 | hardware ray tracing on Ultra (spike first) | open |
+| 4 | hardware ray tracing on Ultra (spike first; branch `realistic/rt`) | spike done (full path tracing measured); 4a traced sun in progress, then 4b block-light shadows, then path tracing made affordable |
 | B | built-in materials: vanilla blocks shine without a pack (branch `realistic/builtin-materials`) | done, seen and timed in the game |
 | C | contact shadows and specular occlusion from the GTAO pass (branch `realistic/light`) | done, seen and timed in the game |
 | land | the phases above merged onto `main` (branch `realistic/land`, 2026-12-13) | done, seen and timed in the game, path tracing checked |
@@ -78,6 +78,70 @@ ground under trees (amplified diff of `ground_all` / `ground_noao`).
 never starts (no "ambient occlusion on" in the log), the shots with and without `mcopt.shade.ao=0` differ only by the noise of
 two identical shots (PSNR 41.7 vs 41.5 dB), the wall with POM renders as without path tracing. (Without
 `mcopt.shade.experimental` the path tracing is not compiled in at all: run `ptgi-check1` measured nothing.)
+
+## Phase 4: hardware ray tracing (branch `realistic/rt`)
+
+### The spike: `main`'s path tracing on top of the Realistic profile (run `rt-spike1`, 2026-12-14)
+
+Run `rt-spike1`: M4 Pro, AC, `profile=realistic`, ultra, 3024x1964, DRS off, Optimum Realism R4.2.2 64x,
+`-Dmcopt.shade.experimental=true`, the route. Path tracing switched live (`mcopt.shade.ptgi`, the level by
+`mcopt.shade.ptgi.test.preset`); each group starts with its path-traced phase, so the scene's first build and the GI terrain
+variant fall in the group's unrecorded warm-up. GPU ms per frame:
+
+| Phases | Round 1 | Round 2 | Round 3 | Median | Over raster |
+|---|---|---|---|---|---|
+| raster (6 phases) | 32.21 / 31.12 | 31.00 / 31.06 | 31.60 / 32.27 | **31.36** | |
+| path tracing, Balanced (40 %: 1210x786 trace grid, 2 bounces, 64 blocks) | 69.90 | 69.60 | 71.46 | **69.90** | **+38.5** (14.5 fps) |
+| path tracing, Ultra (50 %: 1512x982, 3 bounces, 96 blocks) | 92.69 | 80.67 | 85.18 | **85.18** | **+53.8** (11.8 fps) |
+
+The trace grid follows the world raster: at 3024x1964 Balanced traces about 0.95 million locations, three times the 12
+December playtest's (1728x1084, about 45 fps there). `PTGI.md` measured 10-13 ms of trace at 864x542 (0.47 million); twice the
+locations explain most of the 38 ms. The diag line's GI stage times are 60 s means across path-traced and raster phases and
+were not used.
+
+Seen (same run, variant shots in a test room built for it: white concrete walls, a red west wall, an oak floor, a window in
+the east wall and a 2x2 hole in the roof, floating over the torch field; taken down afterwards):
+
+- **Morning sun (1500)**: the raster lights the room with the sky's blue ambient; path tracing fills it with the warm light the
+  sunlit oak floor bounces onto the ceiling and walls, and the red wall tints its corner. The largest visual difference
+  Realistic can get.
+- **Midnight with a lantern**: path tracing darkens the far corners and gives the lantern's light a real falloff; the raster is
+  plausible here too, the difference is smaller.
+- **Outdoors at 10500**: no visible difference.
+- **Ultra in the sunlit room is grainy** after the 8 s hold (speckles on the ceiling and walls; Balanced and the night shots are
+  clean): three bounces and the 96-block scene in strong sun bounce.
+
+Decision (user, 2026-12-14): first hybrid ray tracing that every M3 or later can afford, shadows from the sun (4a) and the
+block lights (4b) traced in the raster path against path tracing's near scene; then make full path tracing affordable for
+Realistic.
+
+### 4a: the traced sun (`mcopt.shade.rt.sun`, `.radius`, `.maxDist`; live, off by default for now)
+
+- **The near scene without the path tracer** (`ShadeRtScene`, `ShadePathGi.sceneOnlyFrame`): while a raster pass asks for it and
+  path tracing is off, `ShadeChunkGi` keeps building and publishing path tracing's near scene (the blocks within the scene
+  cube, 64 blocks by default, one bottom-level structure per section under an instance structure, cut-outs alpha-tested), and
+  nothing else of the path tracer runs: no pixel passes, no quality knobs, no GI terrain variant. Needs what the scene needs:
+  experimental features (read at startup: their hooks keep the scene current with block edits), an M3 or later, HDR; not
+  Improved lighting.
+- **The ray** (`ao.metal ao_rt_sun`, compiled only into the AO library's `SHADE_AO_RT` variant, `mcao.m aoRtPrepare`, on its
+  first use): in the GTAO pass at half resolution, before `ao_gtao`, a compute pass shoots one shadow ray per pixel from the
+  depth's surface (off it along the depth normal) toward a point of the sun's or moon's disc (angular radius `.radius`,
+  0.008 rad; a different point each pixel and frame, the AO history averages the penumbra), any hit ends it, the cut-out faces
+  run path tracing's alpha test (a copy, `ao_rt_cutout`), the ray stops where it leaves the scene cube. `ao_gtao` takes the
+  smaller of it and phase C's screen-space march (the march still finds the grass and mobs the scene lacks); the filter, the
+  history and the terrain's use are phase C's, at full strength while traced. The scene, its section structures and texels
+  are retained until the frame's command buffer completes (a publication releases the previous scene at once).
+- **Cost** (run `rt-sun1`, same setup as `rt-spike1`, 3 alternated rounds, each group starting with the traced phase): traced
+  30.93 / 31.01 / 31.27 ms, not traced 31.12 / 31.03 / 30.75: medians **31.01 vs 31.03 ms**, nothing measurable on the route
+  (the noise there is about 0.3 ms). The scene's upkeep (CPU snapshots, section builds on the GPU) is inside that too: without
+  the traced sun the scene is not built.
+- **Seen** (same run, the test room in the morning sun, the ground pose at 11300 and 7000; amplified diffs of on / off): in the
+  room the sun patches through the window and the roof hole get sharp, physically sized edges where the shadow map's penumbra
+  was wide (the patch on the red wall shrinks by its blurred rim); no acne, no noise in a held view, no light leaks. Outdoors
+  the difference is within the shots' own noise: the traced sun can only darken what the shadow map lights, and the shadow map
+  already finds the trees and hills there. A hard disc (`.radius` 0) and the default differ little (PSNR 47 dB).
+- **Not yet:** replacing the shadow map inside the scene cube instead of darkening it (a coverage channel in the AO history;
+  occluders past the cube stay the shadow map's), a menu entry, a default.
 
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 

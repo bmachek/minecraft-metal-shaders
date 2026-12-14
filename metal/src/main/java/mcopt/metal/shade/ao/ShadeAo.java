@@ -25,6 +25,7 @@ import mcopt.metal.shade.ShadeConfig;
 import mcopt.metal.shade.ShadeMsl;
 import mcopt.metal.shade.ShadePost;
 import mcopt.metal.shade.ShadeRender;
+import mcopt.metal.shade.ShadeRtScene;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -43,15 +44,19 @@ import org.lwjgl.system.MemoryUtil;
  * what the shadow map's texels are too coarse for. mcopt.shade.contactShadows (live, 0..1, the strength on the sun's shadow;
  * default as the AO's; needs the AO on), .length (blocks, 0.75), .steps (8 on ultra, 6 below), .thickness (blocks, 0.35),
  * .maxDist (blocks, 48). The terrain reads it with the AO, so it lags a frame as the AO does.
+ * <p>(phase 4) With mcopt.shade.rt.sun (ShadeRtScene) and path tracing's near scene: one hardware shadow ray per pixel toward the
+ * sun's disc first (ao.metal ao_rt_sun), folded into the contact shadow, which the terrain then takes at full strength.
  */
 public final class ShadeAo {
 	public static final int HOOK_ORDER = 50;
 	/** ShadeResources entry of the history the terrain reads (shade_look.metal aoHist). */
 	public static final int RESOURCE = 17;
-	private static final int PARAM_BYTES = 80, ERR = 2048;
+	private static final int PARAM_BYTES = 112, ERR = 2048;
 	private static final ByteBuffer PARAMS = MemoryUtil.memAlloc(PARAM_BYTES).order(ByteOrder.nativeOrder());
+	/** (phase 4) The near scene's corner relative to the camera and side, as ShadeRtScene.scene gives them. */
+	private static final float[] RT_CORNER = new float[4];
 	private static long state, lastHist;
-	private static boolean failed, hooked, ranThisFrame, ranLastFrame, lastContact;
+	private static boolean failed, hooked, ranThisFrame, ranLastFrame, lastContact, lastTraced, toldTraced, toldUntraced;
 	private static int frame, lastW, lastH;
 	/** The live part of the history written last (live size / texture size). */
 	private static float lastFracX = 1f, lastFracY = 1f;
@@ -93,7 +98,8 @@ public final class ShadeAo {
 		boolean valid = k > 0f && ranLastFrame && lastHist != 0;
 		ShadeRender.resource(RESOURCE, valid ? lastHist : 0);
 		AoLook.strength = valid ? k : 0f;
-		AoLook.contact = valid && lastContact ? contactStrength() : 0f;
+		// (phase 4) a traced sun is the sun's visibility, not a refinement: always at full strength
+		AoLook.contact = valid && lastTraced ? 1f : valid && lastContact ? contactStrength() : 0f;
 		AoLook.fracX = lastFracX;
 		AoLook.fracY = lastFracY;
 	}
@@ -120,7 +126,11 @@ public final class ShadeAo {
 			put(b, 64, contact ? Live.f("mcopt.shade.contactShadows.length", 0.75f, 0.1f, 4f) : 0f,
 				Live.i("mcopt.shade.contactShadows.steps", ultra ? 8 : 6), Live.f("mcopt.shade.contactShadows.thickness", 0.35f, 0.05f, 2f),
 				Live.f("mcopt.shade.contactShadows.maxDist", 48f, 4f, 256f));
-			long out = AoNative.render(c.enc(), state, c.depth(), MemoryUtil.memAddress(b), PARAM_BYTES, w, h, lw, lh);
+			// (phase 4, mcopt.shade.rt.sun) the near scene for the traced sun: its corner relative to the camera and side (0: none)
+			long scene = ShadeRtScene.sunWanted() ? ShadeRtScene.scene(RT_CORNER) : 0L;
+			put(b, 80, RT_CORNER[0], RT_CORNER[1], RT_CORNER[2], scene != 0 ? RT_CORNER[3] : 0f);
+			put(b, 96, ShadeRtScene.sunRadius(), ShadeRtScene.sunMaxDist(), 0f, 0f);
+			long out = AoNative.render(c.enc(), state, c.depth(), MemoryUtil.memAddress(b), PARAM_BYTES, w, h, lw, lh, scene);
 			if (out != 0) {
 				lastHist = out;
 				lastW = w;
@@ -128,7 +138,17 @@ public final class ShadeAo {
 				lastFracX = lw / (float) w;
 				lastFracY = lh / (float) h;
 				lastContact = contact;
+				lastTraced = scene != 0 && AoNative.traced(state);
 				ranThisFrame = true;
+				// (phase 4) said once each, so a run's log shows whether the rays ran (the native side's reasons go to stderr)
+				if (lastTraced && !toldTraced) {
+					toldTraced = true;
+					System.out.println("[mcopt] shade: traced sun active (hardware shadow rays at half resolution, near scene "
+						+ (int) RT_CORNER[3] + " blocks)");
+				} else if (scene != 0 && !lastTraced && !toldUntraced) {
+					toldUntraced = true;
+					System.out.println("[mcopt] shade: traced sun asked for but not traced (pipeline unavailable, see stderr)");
+				}
 			}
 		} catch (Throwable t) {
 			failed = true;
