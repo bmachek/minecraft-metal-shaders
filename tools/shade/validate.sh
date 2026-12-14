@@ -46,7 +46,7 @@ done
 ./pipecheck compile variants/motion_blur.metal || fail=1
 ./pipecheck compile variants/dof.metal || fail=1
 ./pipecheck compile variants/ao.metal || fail=1 # (realistic) GTAO + contact shadows (ShadeAo)
-./pipecheck compile variants/ao_rt.metal || fail=1 # (realistic, phase 4) + the traced sun (mcopt.shade.rt.sun)
+./pipecheck compile variants/ao_rt.metal || fail=1 # (realistic, phase 4) + the traced sun and block light (mcopt.shade.rt.*)
 for i in 0 1; do ./pipecheck pos variants/sky$i.vs.metal variants/sky$i.fs.metal || fail=1; ./pipecheck pos variants/hdrsky$i.vs.metal variants/hdrsky$i.fs.metal || fail=1; done
 # M3.3 (dims): the sky's lean variant and the reduced-resolution aurora pass (ShadeAurora, RGBA16F target)
 for i in 0 1; do ./pipecheck pos variants/hdrsky$i.vs.metal variants/hdrskylean$i.fs.metal || fail=1; done

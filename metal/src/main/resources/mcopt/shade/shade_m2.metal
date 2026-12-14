@@ -298,13 +298,17 @@ static inline float3 shadeFantasyRim(half3 n, float3 viewDir, half sky, float di
 // p: camera-relative world position of the fragment. A caller with no position (the water's stand-in, the Nether/End) passes
 // float3(0.0), and the rim is then skipped by its own guard.
 // (realistic) aoAmb: ambient occlusion (GTAO, ao.metal) on the ambient terms only: sky, bounce fill, block light and the
-// minimum; 1 = none (every caller but the terrain's)
+// minimum; 1 = none (every caller but the terrain's). blockVis (phase 4b): vanilla's curve of the block light the lights a
+// traced point sees could give it (ao.metal ao_rt_trace, through the AO history); 2 = nothing traced (every caller but the
+// terrain's).
 static float3 shadeLit2(half3 albedo, half3 n, half sky, half block, half shadow, bool thin, bool foliage, constant ShadeFrame &f,
 #ifdef MCOPT_GI
                         constant ShadeLook &L, float look2Near = 1.0, float3 p = float3(0.0), half weak = 0.0h, bool lichen = false,
-                        thread float3 *replaceDiffuse = nullptr, bool traceBlock = false, thread half *caveFace = nullptr, half aoAmb = 1.0h) {
+                        thread float3 *replaceDiffuse = nullptr, bool traceBlock = false, thread half *caveFace = nullptr, half aoAmb = 1.0h,
+                        half blockVis = 2.0h) {
 #else
-                        constant ShadeLook &L, float look2Near = 1.0, float3 p = float3(0.0), half weak = 0.0h, bool lichen = false, half aoAmb = 1.0h) {
+                        constant ShadeLook &L, float look2Near = 1.0, float3 p = float3(0.0), half weak = 0.0h, bool lichen = false, half aoAmb = 1.0h,
+                        half blockVis = 2.0h) {
 #endif
 	if (!shadeFeature(L, SHADE_FEATURE_LIGHT_V2)) return shadeLit(albedo, n, sky, block, shadow, thin, foliage, f);
 	float3 Ld = f.lightDirWorld.xyz;
@@ -328,9 +332,13 @@ static float3 shadeLit2(half3 albedo, half3 n, half sky, half block, half shadow
 	// (2.0.1 opt) outdoor pixels with block == 0 skip pow(block, 2.4) + smoothstep completely (exact in FP16)
 	half cave = shadeCaveSurface(sky, L);
 	half3 torch = half3(0.0h);
+	half seen = 1.0h; // (phase 4b) what of the block light the traced shadows keep
 	if (block > half(0.0)) {
 		// (fantasy) shadeBlockCurve: with reach 0 it returns exactly the inlined F(b) below, so the other styles are unchanged
 		half F = shadeBlockCurve(block, L.fantasy.z);
+		// (realistic, phase 4b: mcopt.shade.rt.lights) where the lights the point sees explain less than its block light, the
+		// rest came around an occluder: it keeps the floor L.pbr3.x of that rest (light bounced around the corner)
+		if (blockVis < 1.5h) seen = mix(half(L.pbr3.x), 1.0h, min(1.0h, blockVis / max(F, half(1e-4))));
 		half day = half(saturate(f.sunDirWorld.w * 4.0 + 0.2));
 		torch = half3(f.ambientBlock.xyz) * F * (half(1.0) - half(0.25) * smoothstep(half(0.5), half(1.0), sky) * day);
 		if (cave > 0.0h) {
@@ -338,6 +346,7 @@ static float3 shadeLit2(half3 albedo, half3 n, half sky, half block, half shadow
 		}
 	}
 	if (cave > 0.0h) torch = shadeCaveBlockResponse(torch, block, cave, weak, lichen, L);
+	torch *= seen;
 	half3 minimum = half(f.ambientBlock.w) * mix(half3(0.94h, 0.98h, 1.08h), half3(1.0h), g); // caves: subtle cool-neutral floor
 	if (L.user3.x > 0.0) {
 		// Use the surface's skylight, never the camera's: a bright garden seen through a doorway stays bright.

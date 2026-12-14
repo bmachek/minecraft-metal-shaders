@@ -554,6 +554,8 @@ final class ShadeChunkGi {
 		return true;
 	}
 
+	/** (realistic, phase 4b) ShadeGiMaterials.levelReference for the light strength the scene's cells were written with. */
+	static float levelReference() { return ShadeGiMaterials.levelReference(lightStrength); }
 	static int originX() { return x; }
 	static int originY() { return y; }
 	static int originZ() { return z; }

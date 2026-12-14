@@ -68,10 +68,10 @@ final class AoNative {
 		}
 	}
 
-	/** (phase 4) Whether the last render traced the sun. */
-	static boolean traced(long state) {
+	/** (phase 4) What the last render traced: 1 the sun, 2 the placed lights (bits). */
+	static int traced(long state) {
 		try {
-			return (int) TRACED.invokeExact(state) != 0;
+			return (int) TRACED.invokeExact(state);
 		} catch (Throwable t) {
 			throw rethrow(t);
 		}

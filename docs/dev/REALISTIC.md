@@ -143,6 +143,70 @@ Realistic.
 - **Not yet:** replacing the shadow map inside the scene cube instead of darkening it (a coverage channel in the AO history;
   occluders past the cube stay the shadow map's), a menu entry, a default.
 
+### 4b: the traced block light (`mcopt.shade.rt.lights`, `.count`, `.margin`, `.bounce`, `.radius`; live, off by default for now)
+
+Torches, lanterns and glowing blocks cast shadows: the same compute pass as 4a, against the same near scene, before `ao_gtao`.
+
+- **What vanilla's block light already says.** Vanilla floods each light's level outward, one level less per block, around
+  whatever is in the way, and a point gets the brightest light that reaches it. Where an occluder stands between a light and a
+  point, the flood still arrives around it: there is no shadow, only a longer way. The traced block light asks, per pixel, how
+  much block light the lights the point *sees* could give it (their level less the blocks between, L1 to the light's centre:
+  what the flood gives where nothing is in the way). Where that is less than the terrain's own block light, the rest came around
+  an occluder, and the terrain darkens it to `.bounce` (0.25) of that rest (what bounces around the corner).
+- **The lights** (`ao_rt_light_tiles`, run when a new scene is published or the level reference changes): path tracing's
+  emitter records (`GiLight`: every light source of the scene cube, with its emission). A light's vanilla level is read back from
+  its emission: path tracing's uniform emission is a palette colour with its brightest channel 1 times a level-15 power times
+  (level / 15)^2 (`ShadeGiMaterials.uniformEmission`), and `ShadeGiMaterials.levelReference` gives that power; a pack's emission
+  map, or a test look's lamp power (`look.lamps`, `look.lampPower`), counts as level 15. Each 8-block tile keeps the 8 lights
+  that could give its nearest point the most, and a bound for the ones it could not keep.
+- **The rays** (`aoRtSeenLight`): from the pixel's surface, the tile's lights the most promising first, until one is seen: a
+  ray to a point of its flame (`.radius`, 0.12 blocks: the penumbra, averaged by the AO history) or of its glowing block's box,
+  stopped half a block before a point light (its own torch or lantern can't hide it). Usually one ray: the first light is
+  seen. A light behind the face's plane counts as seen (vanilla lights the face from the air in front; the ray can't tell),
+  and so does everything no ray answered for: the lights past the tile's list, those past the scene cube (15 less the blocks to
+  its face), those left when `.count` (4) rays are spent. So an error can miss a shadow, never make one. The result is vanilla's
+  curve (`shadeBlockCurve`, as the terrain's) of that level raised by `.margin` (1 level), into the AO history's w (2 where
+  nothing was traced); the curve and not the level, so the history averages a penumbra in light.
+- **The terrain** (`shade_m2.metal shadeLit2`): where the history's value is below its own block light's curve, the block light
+  keeps `mix(bounce, 1, seen / F(block))`; the floor comes in `ShadeLook.pbr3.x` (was reserved). The held light is
+  `SHADE_DYNLIGHT`'s and is never darkened.
+
+**The first model, rejected (run `rt-lights1`, M4 Pro, AC, `profile=realistic`, ultra, 3024x1964, DRS off, Optimum Realism
+64x).** It multiplied the block light by the share of its tile's 4 strongest lights' light (luminance x N.L / d^2) that the rays
+found arriving. Shots in rt-spike1's test room at midnight with its lantern, an oak pillar in front of it, a torch behind a
+2-high stone-brick block: walls, ceiling and the pillar's faces darkened where nothing stood in the way (mean luma 85.5,
+-9.3 with it, half the pixels more than 8 darker). The bench's torch field lies under the floating room: its torches, which no
+flood fill brings through the floor, counted in the share and were found hidden. Cost (the torch field at midnight from
+`spot.night`, held still, 3 alternated rounds): off 19.17 ms, 4 lights 19.84 (+0.67), 8 lights 20.15 (+0.98).
+
+**The model above (run `rt-lights2`, same setup, but the game came up as a 3024x1382 window: the Dell U4320Q was connected,
+see `bench/HARNESS.md`).**
+
+| Torch field, still, midnight | Round 1 | Round 2 | Round 3 | Median |
+|---|---|---|---|---|
+| off | 15.637 | 15.615 | 15.556 | **15.615** |
+| at most 4 rays per pixel | 15.865 | 15.852 | 15.783 | **15.852** (+0.24) |
+| at most 1 ray per pixel | 15.890 | 15.841 | 15.785 | **15.841** (+0.23) |
+
+1 and 4 rays cost the same: most pixels stop at their first light. At 3024x1964 that is about +0.33 ms by pixel count; not
+measured there yet.
+
+Seen (same run; diffs against off in one run):
+
+- **The test room from the floor's corner**: the stone-brick block's shadow from the torch behind it, a wedge on the floor
+  (0.58 % of the pixels more than 8 darker, 0.87 % with `.bounce` 0). No change where nothing is in the way.
+- **The test room, view to the north**: PSNR 46.2 dB against off, mean luma unchanged. The lantern's shadow behind the oak pillar
+  hardly shows: the torch lights the same floor to about the same level, and vanilla takes the brightest light, not the sum.
+- **The torch field**: the terraces' steps shadow the lower terrace next to them from the torches above (PSNR 42.8 dB, 0.77 %
+  more than 8 darker); flat ground and the torches themselves unchanged (rt-lights1 had darkened them).
+- **`.margin` 0**: block-sized patterns on the walls (vanilla's smooth lighting between blocks rises above the estimate): 1 is
+  the default.
+
+**Not yet:** two lights that both reach a point add in reality, and shadowing one of them halves the light; here the other
+explains the level and nothing darkens (the AO history has no channel left for a second value). A light on the other side of
+a floor or wall counts as seen for the faces turned away from it, so it can hide a shadow near it. A menu entry, a default, the
+cost at 3024x1964 fullscreen.
+
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 
 - **Why.** Complementary's signature (shader bible E12; pack comparison, tier 1 item 2): without a labPBR pack the whole PBR

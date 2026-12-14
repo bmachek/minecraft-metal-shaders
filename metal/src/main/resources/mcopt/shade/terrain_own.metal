@@ -363,7 +363,7 @@ static inline __attribute__((always_inline)) float3 soOreEffects(float2 atlasPix
 #else
 #define SO_OTHER_ATTR __attribute__((always_inline))
 #endif
-static SO_OTHER_ATTR float3 shadeOwnOther(thread float &alpha, bool water, float3 p, half3 n, half3 materialN, float4 materialS, float materialAo, bool pbr, half aoG,
+static SO_OTHER_ATTR float3 shadeOwnOther(thread float &alpha, bool water, float3 p, half3 n, half3 materialN, float4 materialS, float materialAo, bool pbr, half aoG, half blockVis,
 	float4 texel, half3 albedo, half3 tint, float3 oreFx, half skyLight, half blockLight, half shadow, bool thin, bool foliage, bool dimsIn, bool netherLitIn,
 	float3 dpx, float3 dpy, float2 uv, int debug, float ex, float2 fragXY, half4 shadeColor, texture2d<float> atlas, sampler atlasSampler,
 	constant ShadeFrame &sf, constant ShadeLook &sl, constant ShadeGpu &sg, texture2d<half> skyLut, sampler skyLutSmplr
@@ -490,7 +490,7 @@ static SO_OTHER_ATTR float3 shadeOwnOther(thread float &alpha, bool water, float
 #endif
 #else
 		radiance = shadeLit2(wetAlbedo, materialN, dims ? half(0.0) : skyLight, blockLight, dims ? half(0.0) : shadow, thin, foliage, sf, sl,
-			shadeLook2Near(p, sl), p, weak, lichen, aoG);
+			shadeLook2Near(p, sl), p, weak, lichen, aoG, blockVis);
 		if (dims) radiance += shadeLitDimsExtra(wetAlbedo, materialN, shadow, thin, foliage, p, sf, sl);
 #if defined(MCOPT_HDR) && defined(SHADE_PBR)
 		if (pbr && sl.pbr2.z > 0.0 && !dims && !thin && !foliage && shadow > 0.0h) {
@@ -972,7 +972,7 @@ static __attribute__((noinline)) float3 shadeOwnOtherFull(thread float &alpha, t
 #else
 	const bool pbr = false;
 #endif
-	return shadeOwnOther(alpha, water, p, n, materialN, materialS, materialAo, pbr, 1.0h, texel, albedo, half3(vertexColor.rgb), float3(0.0, 0.0, 1.0),
+	return shadeOwnOther(alpha, water, p, n, materialN, materialS, materialAo, pbr, 1.0h, 2.0h, texel, albedo, half3(vertexColor.rgb), float3(0.0, 0.0, 1.0),
 		skyLight, blockLight, shadow, thin, foliage, dims, netherLit, dpx, dpy, uv, debug, ex, fragXY, shadeColor,
 		atlas, atlasSampler, sf, sl, sg, skyLut, skyLutSmplr
 #ifdef SHADE_DYNLIGHT
@@ -1462,17 +1462,19 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 #endif
 	// (realistic, mcopt.shade.ao) last frame's ambient occlusion (ao.metal) where this point was then, if the depth agrees
 	half aoG = 1.0h;
+	half blockVis = 2.0h; // (phase 4b) the block light the lights this point sees could give (ao.metal ao_rt_trace); 2 = untraced
 #if defined(MCOPT_HDR) && !defined(SHADE_OWN_TRANSLUCENT)
 	if (sl.ao.x > 0.0 && !water) {
 		float4 ac = sl.prevViewProjNoJitter * float4(p, 1.0);
 		if (ac.w > 0.05) {
 			float2 auv = ac.xy / ac.w * 0.5 + 0.5;
 			if (all(auv > float2(0.0)) && all(auv < float2(1.0))) {
-				float3 ah = float3(sr.aoHist.sample(shadeSsrLinear, auv * sl.ao.zw, level(0.0)).xyz); // (zw: its live part)
+				float4 ah = float4(sr.aoHist.sample(shadeSsrLinear, auv * sl.ao.zw, level(0.0))); // (zw: its live part)
 				if (abs(ah.y - ac.w) < 0.05 * ac.w + 0.15) {
 					aoG = half(pow(saturate(ah.x), sl.ao.x));
 					// (phase C, mcopt.shade.contactShadows) the contact shadow found with it (ao.metal aoContact) on the sun's shadow
 					if (sl.ao.y > 0.0) shadow *= half(mix(1.0, saturate(ah.z), saturate(sl.ao.y)));
+					blockVis = half(ah.w);
 				}
 			}
 		}
@@ -1731,7 +1733,7 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 #else
 		false,
 #endif
-		aoG, texel, albedo, half3(vertexColor.rgb),
+		aoG, blockVis, texel, albedo, half3(vertexColor.rgb),
 		oreFx, skyLight, blockLight, shadow, thin, foliage, dims, netherLit, dpx, dpy, uv, debug, ex, in.fragCoord.xy,
 #ifdef SHADE_COLOR_LIGHT
 		in.shadeColor,

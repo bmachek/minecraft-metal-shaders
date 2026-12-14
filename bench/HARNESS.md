@@ -339,6 +339,9 @@ panel = 1920x1080 framebuffer (the user's external XZ3020 1920x1080@144 monitor 
 - **Windowed runs and the external monitor (2026-10-10):** plugging the XZ3020 in during a `--windowed` run moved the game window onto
   it (scale 1.0: a 960x540 framebuffer instead of 1920x1080; comparisons against earlier 1080p runs then fail on size). Check `fb` in
   the one-line summary; repeat such runs once the display setup is stable.
+- **Fullscreen with the Dell U4320Q connected (2026-12-14):** a default (fullscreen) run on the built-in panel came up as a
+  3024x1382 window (`results.json` `display.windowFullscreen` false, `displaysSeen` lists the Dell; the log still says
+  "fullscreen"). Within-run A/B stays valid; absolute ms are not comparable with 3024x1964 runs. Check `fb` in the summary.
 - Power: `power.txt` records AC/battery. Compare runs on the same power source (first test runs were on battery).
 - `-Dmcopt.edgeCap=false` is always passed (the alpha profile turns edgeCap on, which caps fps while terrain generates).
 - mcopt's pacer: with vsync off mcopt presents at most one frame per refresh (`gpuAvgFps` ≈ 117) but renders every frame;

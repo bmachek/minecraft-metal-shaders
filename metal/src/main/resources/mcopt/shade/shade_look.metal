@@ -136,7 +136,8 @@ struct ShadeLook {
 	// conductors (labPBR 1.3's n, k; 0 = every G >= 230 takes the albedo as F0), y the porosity's share of the wet darkening (B
 	// 0-64), z the subsurface scattering (B 65-255), w reserved (the glossy blocks' scene reflections are pbr_ssr.metal's, pbrSsr). 0 without a pack.
 	float4 pbr2;           // 1296
-	// (realistic) x reserved (the labPBR specular's Fresnel is roughness-aware in every style), y the soft block edges' strength
+	// (realistic) x the traced block light's floor: what a point keeps of the block light that reached it around an occluder
+	// (phase 4b: mcopt.shade.rt.lights.bounce; shade_m2.metal shadeLit2), y the soft block edges' strength
 	// (shade_edges.metal; 0 = off), z their band width in blocks, w 1 = the labPBR maps sampled with one tap even where the
 	// colour takes RGSS's four (mcopt.shade.pbr.singleTap)
 	float4 pbr3;           // 1312
@@ -204,7 +205,7 @@ struct ShadeResources {
 	texture2d<half> cloudScreen; // 14 M3 clouds: RGBA16F the same for this frame's view (no TAA jitter), reconstructed history
 	texture2d<half> waterSwell;  // 15 (2.0.1 opt) RGBA16F 256^2 mipmapped baked sea swell (xy unit slope, z height, w |slope|^2 for Toksvig variance)
 	texture2d<float> oreMask;   // 16 gem ore lookup and grain masks
-	texture2d<half> aoHist;      // 17 (realistic) RGBA16F last frame's ambient occlusion (x AO, y view depth along last frame's unjittered view axis, z contact shadow), half size (ao.metal; ShadeAo)
+	texture2d<half> aoHist;      // 17 (realistic) RGBA16F last frame's ambient occlusion (x AO, y view depth along last frame's unjittered view axis, z contact shadow, w the traced block light: phase 4b), half size (ao.metal; ShadeAo)
 };
 
 // (cloudlike fog) Before the blue motes moved into the fog's own march (fog.metal fogMoteGlow), the final pass needed a copy of

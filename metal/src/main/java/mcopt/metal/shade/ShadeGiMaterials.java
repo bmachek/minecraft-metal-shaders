@@ -88,6 +88,18 @@ final class ShadeGiMaterials {
 	private static volatile float[] lampLevels;
 	private static mcopt.metal.shade.light.GiLampLight lampTable;
 	static volatile int lampRevision;
+	/**
+	 * (realistic, phase 4b: ShadeRtScene) The brightest channel of a level-15 light's uniform emission (uniformEmission: a palette
+	 * colour with its brightest channel 1, times the torch colour's brightest channel, the strength and (level / 15)^2), so the
+	 * traced block light can read a light's vanilla level back from path tracing's emitter record (ao.metal aoRtLevel); 0 while a
+	 * test look (look.lamps, look.lampPower) sets the power some other way.
+	 */
+	static float levelReference(float lightStrength) {
+		if (lampTorch != null || lampLevels != null) return 0f;
+		float[] t = plainTorch;
+		return Math.max(t[0], Math.max(t[1], t[2])) * lightStrength * lampLevel;
+	}
+
 	private static mcopt.metal.shade.light.GiLampLight lamps() {
 		if (lampTable == null) lampTable = mcopt.metal.shade.light.GiLampLight.parse(ShadeMsl.resource("colorlight.metal"));
 		return lampTable;
