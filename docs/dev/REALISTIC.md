@@ -309,6 +309,32 @@ shows no heavy code that only cutout runs with path tracing: the alpha test (`di
 early in both, and the capture variant's extra outputs (three guides) are cheap and are written by solid too. Open: where the
 time of a cutout fragment goes with the capture pass (Xcode's cost per source line, per-draw limiters).
 
+Xcode's counters (exported per encoder; the world pass's encoder, off against on): the same work goes in, the GPU runs it
+at lower occupancy and waits.
+
+| counter | off | on |
+|---|---|---|
+| pixels rasterized, texture samples, vertex invocations | 39.9 M, 242 M, 6.0 M | the same |
+| FS invocations / helper invocations | 18.7 M / 12.4 M | 22.7 M / 9.5 M |
+| FS ALU instructions | 23.2 G | 38.3 G (1.65x; 1.35x per invocation) |
+| pixels stored | 5.9 M | 23.8 M (the four targets) |
+| L1 residency: imageblock / registers / total | 5.8 / 15.4 / 53 % | 18.7 / 30.4 / 68 % |
+| occupancy manager target / FS occupancy | 92 / 41 % | 62 / 30 % |
+| ALU, instruction throughput limiter | 22, 37 % | 10, 16 % |
+| texture read / filtering / L1 cache / last level cache limiters | 8 / 8 / 4 / 1.5 % | 2 / 2 / 1.6 / 1.5 % |
+
+No limiter is near full: the pass is latency-bound, with the occupancy the hardware allows cut by a third (the four targets'
+imageblock takes three times the L1). Solid shades after hidden-surface removal, one fragment a pixel, and absorbs that;
+cutout is alpha-tested, so each of its fragments (3.8 per pixel here) is shaded in order before the next can be tested, and
+the longer, less overlapped shader shows in full. Xcode's cost graph puts all of `shade_own_fs (3)` in the inlined
+`shadeLit2`, which samples nothing: the samples fall on the instructions that wait, not on what they wait for.
+
+The usual answer on a tile-based GPU is a depth pre-pass for cutout (alpha-tested depth only, then the colour with depth
+EQUAL and no alpha test, shaded once a pixel like solid). The frag path has one as an order (`-Dmcopt.own.frag.order=bpre`,
+OwnFrag), but it doesn't work under shading: the pre-pass kind (6) gets `shade_own_fs` without its alpha test
+(mcown.m ownStageMake: `cut` is false for 6), the colour pass keeps the alpha test, and uocc (on in every shaded profile up
+to 6 MP on this GPU) forces the vanilla order.
+
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 
 - **Why.** Complementary's signature (shader bible E12; pack comparison, tier 1 item 2): without a labPBR pack the whole PBR
