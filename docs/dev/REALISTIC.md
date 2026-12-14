@@ -11,7 +11,7 @@ The photographic end of the engine, for play with a labPBR resource pack. It is 
 | 3b | natural terrain in the mesher (slopes for steps; render only, collision stays blocky) | done, seen in the game (user's choice 2026-12-07: this rather than full marching cubes); off in `profile=realistic` since 2026-12-08 (user's choice: cubes with rounded edges, phase 2) |
 | 3c | smooth shading of the natural terrain (corner normals in the quad records, vanilla's cube AO out on the slopes) | done, seen and timed in the game; only with 3b, so off with it |
 | 3d | parallax occlusion mapping with the labPBR height, with its own shadows | done, seen and timed in the game |
-| 4 | hardware ray tracing on Ultra (spike first; branch `realistic/rt`) | spike done (full path tracing measured); 4a traced sun in progress, then 4b block-light shadows, then path tracing made affordable |
+| 4 | hardware ray tracing on Ultra (spike first; branch `realistic/rt`) | spike done (full path tracing measured); 4a traced sun and 4b block-light shadows in (off by default); path tracing made affordable: its cost found in the world pass's GI variant, cause open |
 | B | built-in materials: vanilla blocks shine without a pack (branch `realistic/builtin-materials`) | done, seen and timed in the game |
 | C | contact shadows and specular occlusion from the GTAO pass (branch `realistic/light`) | done, seen and timed in the game |
 | land | the phases above merged onto `main` (branch `realistic/land`, 2026-12-13) | done, seen and timed in the game, path tracing checked |
@@ -206,6 +206,49 @@ Seen (same run; diffs against off in one run):
 explains the level and nothing darkens (the AO history has no channel left for a second value). A light on the other side of
 a floor or wall counts as seen for the faces turned away from it, so it can hide a shadow near it. A menu entry, a default, the
 cost at 3024x1964 fullscreen.
+
+### Path tracing made affordable, step 0: where its cost under Realistic is (2026-12-14)
+
+All runs: M4 Pro 16-core GPU, AC, `profile=realistic`, ultra, 3024x1964 fullscreen, DRS off, Optimum Realism R4.2.2 64x,
+`-Dmcopt.shade.experimental=true`, path tracing at Balanced (`mcopt.shade.ptgi.test.preset=balanced`) unless said. GPU ms per
+frame (`gpu.gpuMsPerFrame`); phases with the same settings in one run differ by up to 15 ms at the still pose, so only
+differences well above that count.
+
+**Not the trace.** Run `pt-cost1` (the route, 3 alternated rounds, medians): off 32.79; Balanced at its 40 % grid 71.01, at 33 %
+72.63, at 25 % 70.17; at 25 % with bounce on a quarter of the texels (`test.bounceScale=25`) 66.99, with one bounce 70.52. The
+grid took effect (1210x786, 1008x655, 756x491 in the log). The diag line's GI stages over those phases: trace 1.3 to 1.5 ms,
+denoise 0.1 to 0.4, compose 0.8, refits 0.3 to 1.0, scene builds 0 to 0.9: about 5 ms of path tracing's own work, while the
+frame grows by 38.
+
+**The opaque world pass in path tracing's capture layout.** The per-encoder GPU profile (`-Dmcopt.metal.trace=AB1+N`,
+`profileEncoders=80`, 100 frames; runs `ptprof-off`, `ptprof-on2`, `ptprof-on-nopbr`) at a still pose (the bench overview at
+noon): the opaque terrain's encoders (before `own frag cull`, the split's parts) take 14 ms of fragment time without path
+tracing, 31 ms with it and the pack's maps off (`mcopt.shade.pbr=false`), and 74 ms with both (one encoder alone 58 to 64 ms);
+the whole frame 37, 56 and 90 to 108 ms. While path tracing runs, the world pass draws into four targets (the scene, the
+material and the replaced light in RGBA16F, the raster depth in R32F) with the terrain's GI variant (`ShadeMsl.GI`, function
+constant 42 `SO_GI`).
+
+Narrowed down, each by phases switched in one run (still pose, path tracing on unless said):
+
+- Realistic's features (runs `ptfeat1`): POM off 123.6, soft edges off 103.0, built-in materials off 105.8, SSR off 121.1,
+  contact shadows off 110.7, against 109.7 / 107.0; labPBR off 54.8; path tracing off 37.8.
+- labPBR's parts (`ptfeat2`): normal strength 0 105.3, specular 0 119.7, emission 0 109.6, single tap 93.5, against 95.4 / 98.2;
+  all three at 0 (no pack map read at all) 55.2; labPBR off 53.1; path tracing and labPBR off 27.6.
+- Path tracing's own switches (`ptfeat3`): highlights off 92.0, reflections off 92.2, the Performance level 93.2, the player
+  off 89.8, light cache and block models off 90.1, look switches off 95.3, against 94.7 / 119.1; off 39.4.
+- Four targets alone (a stand-alone Metal program, `mrt.m` in the session's scratchpad): a fragment shader of 2, 12 or 24
+  mipmapped taps into a 4096^2 atlas at 3024x1964 costs the same writing one RGBA16F target or the four capture targets
+  (ratio 1.00 at each).
+- The receiver's guide (`SoGiReceiver`, handed down by pointer) compiled to nullptr (experiment build X1, run `ptprof-x1`): the
+  big encoder 53.1 ms against 57.8 (`ptprof-ptcost1`). `shadeLit2` always inlined (X2, `ptprof-x2`): the encoder splits in two,
+  27.7 + 32.0 ms. Neither is the cause.
+
+So the terrain's fragment shader costs about four times as much per pixel in the GI variant with a pack's maps as without
+path tracing, and twice as much without the maps; not through its outputs, the receiver code, a feature or path tracing's
+switches. Inference: the GI variant's code (the MCOPT_GI blocks of the shared shaders on top of Realistic's PBR shading)
+crosses a register limit, and the pack's texture taps, which the occupancy hid before, now wait. What would tell: an Xcode GPU
+frame capture of one path-traced frame (the terrain pipelines' registers, spills, occupancy and time per draw, GI variant
+against plain). This is the lever for affordable path tracing under Realistic: the world pass is 60 of the 70 ms it adds.
 
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 
