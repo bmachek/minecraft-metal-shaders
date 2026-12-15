@@ -207,6 +207,20 @@ explains the level and nothing darkens (the AO history has no channel left for a
 a floor or wall counts as seen for the faces turned away from it, so it can hide a shadow near it. A menu entry, a default, the
 cost at 3024x1964 fullscreen.
 
+### 4a and 4b onto CORTAO: on hold (2026-12-15)
+
+Upstream took CORTAO (#136) as the one AO pass; 4a and 4b live in #140's GTAO pass and lean on phase C (#142). Porting them
+into CORTAO now would collide twice: andreaselias' open #145 (screen-space bounce light, issue #139) changes the same places
+the traced shadows need (`ShadeAo.java`'s allocation and render, `mcshade.m mc_shade_ao`, the AO blocks of `shade_m2.metal
+shadeLit2`, `terrain_own.metal shadeOwnOther` and `shade_look.metal ShadeResources`), and Gael plans to port phase C onto
+CORTAO, which 4a builds on (its filter, history and terrain use are phase C's). CORTAO's history is RG16F (visibility, linear
+depth) with no channel for the traced sun or block light; 4a and 4b used GTAO's RGBA history's z and w. What they show is
+modest besides (4a: rooms' sun patches get sharp edges, outdoors within the noise; 4b: 0.6 to 0.8 % of the pixels).
+
+When #145 has landed and phase C is on CORTAO: give the traced shadows a target and history of their own (their own pass
+after the depth, not inside the AO pass), so they need nothing of the AO pass's format; that also gives 4b its second
+channel (two lights that both reach a point) and 4a the coverage it needs to replace the shadow map inside the scene cube.
+
 ### Path tracing made affordable, step 0: where its cost under Realistic is (2026-12-14)
 
 All runs: M4 Pro 16-core GPU, AC, `profile=realistic`, ultra, 3024x1964 fullscreen, DRS off, Optimum Realism R4.2.2 64x,
