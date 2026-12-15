@@ -420,10 +420,23 @@ tracer's kernels, not in Realistic's code: left to them, with these numbers. The
 (`shade_own_cpre_fs`) takes as many shader samples as the cutout colour draw (each of its 3.8 fragments a pixel marches the
 parallax before the alpha test), but the world pass with it costs what the plain frame's alpha-tested one does.
 
-Still to do for a pull request of the pre-pass alone (410ff4b6's code, no Realistic): it applies to upstream main 0f450e86
-without conflicts, builds there, and `validate.sh` passes (`own/check.sh` gives main's own FAIL lines, the same with and
-without it). Its timing there (`profile=indie`, vanilla textures) is not measured yet: run `mainpre1` (2026-12-14, 20:25)
-went to a locked screen (windowed, 1.4 ms a frame in every phase, identical shots) and does not count.
+The pre-pass alone (410ff4b6's code, no Realistic) on upstream main 31fb744b (2026-12-15, CORTAO merged): two conflicts in
+`mcown.m` with the waterfall commit's `ownFlowNormals` (both kept; the prewarm's vertex stage takes `ownFlowNormals` as main
+does), +159/-24 lines. `validate.sh` ALL OK; `own/check.sh` the same 280 FAIL and 66 OK lines with and without it (main's own).
+Run `mainpre3` (M4 Pro, AC, 3024x1964, `profile=indie` with `mcopt.shade=true`, ultra, vanilla textures, DRS off, path tracing
+at Balanced, alternated in one run; GPU ms a frame):
+
+| where | old way | pre-pass | path tracing off |
+|---|---|---|---|
+| the forest close-up, still (3 rounds) | 32.97 / 29.09 / 28.88, median **29.09** | 29.09 / 28.00 / 27.03, median **28.00** | 13.05 |
+| the route, moving (2 rounds) | 22.23 / 21.26, **21.74** | 20.31 / 20.33, **20.32** | 16.37 / 16.41 |
+
+-1.1 ms at the forest, -1.4 ms on the route (a quarter of path tracing's 5.4 ms there); the picture is the old way's (PSNR
+pre-pass against old way 41.3 dB, old way against old way 40.7 dB). Small next to Realistic's -35 ms: there the cutout's
+colour draw marches POM and samples a 64x labPBR pack, here it samples vanilla's 16x atlas. Runs `mainpre1` and `mainpre2`
+do not count: `profile=indie` leaves the shaders off on main (`mcopt.shade` is not part of it; Realistic's profile sets it),
+so they measured plain mcopt at 1.4 to 1.8 ms a frame (`mainpre1` also had a locked screen). Offered to Liam Huth on #126
+(2026-12-15) with the Ultra numbers of steps 1 and 2; the rebased change is the local branch `pt/cutout-pre-main`.
 
 ## Phase B: built-in materials (`mcopt.shade.pbr.builtin`; live)
 
