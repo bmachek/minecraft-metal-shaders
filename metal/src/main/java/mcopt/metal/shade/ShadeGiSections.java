@@ -18,6 +18,7 @@ final class ShadeGiSections {
 		boolean queued, initialized;
 		boolean lit; // its last read found a block that gives light
 		long version;
+		long read = -1; // the version its last upload read (realistic 4b: ShadeRtEdits)
 		LevelChunk chunk;
 		Section(Key key) { this.key = key; }
 	}
@@ -67,6 +68,7 @@ final class ShadeGiSections {
 			&& k.z*16 >= z+inset && k.z*16 < z+side-inset;
 	}
 	Collection<Section> entries() { return sections.values(); }
+	Section get(int sx, int sy, int sz) { return sections.get(new Key(sx, sy, sz)); }
 	boolean contains(Section s) { return sections.get(s.key) == s; }
 	void clear() { sections.clear(); missing.clear(); refresh.clear(); side = initialized = 0; }
 	void enqueue(Section s) {

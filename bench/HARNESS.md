@@ -419,3 +419,10 @@ python3 work/bin/mcbench-setup-instances            # recreate/refresh the dev i
   reports moving water near and the translucent terrain draws with its falls variant in every perf run (log line
   `[mcopt] shade: moving water near the camera: true`). To price water code in one session use `notes/ft211-2026-10-11/price.sh`
   (LEAN_DEV defines, 4 pairs) and run a control define first: the method's noise is ±0.04 ms, sessions apart differ by ±0.3 ms.
+- 2026-12-17 (realistic 4b, run `rt-hold2`): what a block edit looks like frame by frame. Variant properties `mcbench.cmd`,
+  `mcbench.cmd2`, ... run server commands as the variant starts; `mcbench.hold=<s>` replaces `variantHold` for it;
+  `mcbench.burst=<n>` takes n more shots after the variant's, one a frame, without waiting for the files (a given
+  `mcbench.burst=0` only stops the wait). The steps start in the same frame as the one before (`BenchDriver.step`): with
+  `mcbench.hold=0` the variant's own shot is the frame before its command took effect. The command runs on the server: the
+  edit's light showed 3 to 7 frames later. Example: `-Dmcbench.variantShots=lag@18000@<pose>@clear@offt:mcbench.cmd=setblock+X+Y+Z+torch,mcbench.hold=0,mcbench.burst=24;...`
+  (the whole command line in `bench-results/20261217-174337-rt-hold2/cmdline.txt`).

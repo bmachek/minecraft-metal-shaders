@@ -110,6 +110,17 @@ final class ShadeChunkGi {
 		sections.refresh(x>>4, y>>4, z>>4, true);
 		if (end) endColumns.blockChanged(x,y,z);
 	}
+	/**
+	 * (realistic 4b, ShadeRtEdits) An edit at x, y, z, after blockChanged has taken it, that can change block light up to reach
+	 * blocks away: the traced block light holds off near it until the published scene has it.
+	 */
+	static synchronized void lightEdit(int x, int y, int z, int reach) {
+		ShadeRtEdits.edit(sections.get(x>>4, y>>4, z>>4), x, y, z, reach, System.nanoTime());
+	}
+	/** (realistic 4b) The edits held writes, relative to this frame's camera, into b at at (ShadeRtEdits.write). */
+	static synchronized void lightHolds(ByteBuffer b, int at, long holdNs) {
+		ShadeRtEdits.write(b, at, cameraX, cameraY, cameraZ, System.nanoTime(), holdNs);
+	}
 	static synchronized void skyChanged(int x, int y, int z) { sections.refresh(x, y, z, true); }
 	static synchronized void sectionChanged(int x, int y, int z) {
 		sections.refresh(x,y,z,false);
@@ -118,6 +129,7 @@ final class ShadeChunkGi {
 
 	static synchronized void close() {
 		valid = changed = catchUp = cameraKnown = false;
+		ShadeRtEdits.clear();
 		paneSections.clear();
 		sections.clear();
 		endColumns.clear();
@@ -235,6 +247,7 @@ final class ShadeChunkGi {
 			uploadSection();
 		}
 		scanMs += (System.nanoTime()-scanStart)/1e6;
+		if (!changed) ShadeRtEdits.unchanged(sections);
 
 		long now = System.nanoTime();
 		if (changed && result != 0 && (now >= nextPublish || catchUp)) {
@@ -261,6 +274,7 @@ final class ShadeChunkGi {
 		x = jobX; y = jobY; z = jobZ; side = jobSide;
 		addedLight = jobAddsLight;
 		valid = covers(frame);
+		ShadeRtEdits.accepted();
 	}
 
 	private static boolean covers(ShadeFrame frame) {
@@ -385,6 +399,7 @@ final class ShadeChunkGi {
 		int put = (int) Native.PUT.invokeExact(state, key.x(), key.y(), key.z(), MemoryUtil.memAddress(cells), MemoryUtil.memAddress(boxes), boxCount, ShadeGiArchitecture.address(), ShadeGiArchitecture.count());
 		if (put == 0) throw new IllegalStateException("Could not build GI section " + key);
 		changed |= put == 1;
+		scanning.read = scanRevision;
 		long paneKey = BlockPos.asLong(key.x(), key.y(), key.z());
 		if (panes > 0) paneSections.put(paneKey, panes);
 		else paneSections.remove(paneKey);
@@ -410,8 +425,11 @@ final class ShadeChunkGi {
 			int ok = (int) Native.SUBMIT.invokeExact(state, MemoryUtil.memAddress(params));
 			submitMs = (System.nanoTime()-t)/1e6;
 			if (ok == 0) throw new IllegalStateException("Could not submit GI scene");
+			ShadeRtEdits.submitted(sections);
 			changed = desiredSide != sections.side;
-			nextPublish = now + 100_000_000L;
+			// (test switch mcopt.shade.ptgi.test.publishMs, live: a longer wait between publications, for a bench that needs
+			// the scene to lag behind a block edit, realistic 4b's ShadeRtEdits)
+			nextPublish = now + Live.i("mcopt.shade.ptgi.test.publishMs", 100) * 1_000_000L;
 		}
 	}
 

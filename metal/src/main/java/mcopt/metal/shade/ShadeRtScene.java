@@ -1,6 +1,8 @@
 // Copyright 2026 mcopt-shade contributors. Apache-2.0.
 package mcopt.metal.shade;
 
+import java.nio.ByteBuffer;
+
 /**
  * (realistic, phase 4) Hardware ray tracing in the raster path: path tracing's near scene (ShadeChunkGi, the acceleration
  * structure of the blocks within 32 to 96 blocks of the camera) kept without the path tracer, for passes that trace a few rays of
@@ -15,7 +17,8 @@ package mcopt.metal.shade;
  * each pixel (path tracing's emitters, 8 kept per 8-block tile) and finds the block light the seen ones could give it (their
  * vanilla level less the blocks between); where the terrain's own block light is more, the rest came around an occluder and is
  * darkened: torches and lanterns cast shadows. .count (4 rays per pixel at most), .margin (1 level), .bounce (0.25: what is
- * kept of the light that came around), .radius (0.12 blocks: the flame).</li>
+ * kept of the light that came around), .radius (0.12 blocks: the flame), .hold (200 ms: near a block edit nothing is traced
+ * until the scene has it and this long has passed, ShadeRtEdits).</li>
  * </ul>
  * Needs what the near scene needs: experimental features (their hooks keep the scene current with block edits; read at
  * startup), an M3 or later (hardware ray tracing) and the HDR pipeline.
@@ -70,6 +73,16 @@ public final class ShadeRtScene {
 	/** (4b) The flame's radius the rays aim into (blocks): the penumbra's width. */
 	public static float lightsRadius() {
 		return Live.f(LIGHTS + ".radius", 0.12f, 0f, 0.5f);
+	}
+
+	/**
+	 * (4b) The block edits the scene may not hold yet, as ShadeRtEdits.write gives them, into b at at (ShadeRtEdits.HOLDS boxes of
+	 * two float4: ao.metal AoParams rtHold). The hold (.hold, ms) is the terrain's catch-up after the scene has the edit. Test
+	 * switch .test.editHold (live, default true; false: no box, the false shadows come back, for a bench's comparison).
+	 */
+	public static void lightHolds(ByteBuffer b, int at) {
+		long hold = Live.b(LIGHTS + ".test.editHold", true) ? (long) (Live.f(LIGHTS + ".hold", 200f, 0f, 2000f) * 1e6) : -1L;
+		ShadeChunkGi.lightHolds(b, at, hold);
 	}
 
 	/** The traced sun's disc: its angular radius (radians). */

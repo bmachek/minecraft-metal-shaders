@@ -51,7 +51,7 @@ public final class ShadeAo {
 	public static final int HOOK_ORDER = 50;
 	/** ShadeResources entry of the history the terrain reads (shade_look.metal aoHist). */
 	public static final int RESOURCE = 17;
-	private static final int PARAM_BYTES = 128, ERR = 2048;
+	private static final int PARAM_BYTES = 256, ERR = 2048;
 	private static final ByteBuffer PARAMS = MemoryUtil.memAlloc(PARAM_BYTES).order(ByteOrder.nativeOrder());
 	/** (phase 4) The near scene's corner relative to the camera and side, as ShadeRtScene.scene gives them. */
 	private static final float[] RT_CORNER = new float[4];
@@ -137,6 +137,9 @@ public final class ShadeAo {
 			put(b, 96, ShadeRtScene.sunRadius(), ShadeRtScene.sunMaxDist(), sun ? 1f : 0f, 0f);
 			put(b, 112, lights ? ShadeRtScene.lightsPerPixel() : 0f, lights ? ShadeRtScene.lightsLevelReference() : 0f,
 				ShadeRtScene.lightsMargin(), ShadeRtScene.lightsRadius());
+			// (4b) the block edits the scene may not hold yet: no block light is traced near them (ShadeRtEdits)
+			if (lights && scene != 0) ShadeRtScene.lightHolds(b, 128);
+			else for (int at = 128; at < PARAM_BYTES; at += 16) put(b, at, 0f, 0f, 0f, 0f);
 			long out = AoNative.render(c.enc(), state, c.depth(), MemoryUtil.memAddress(b), PARAM_BYTES, w, h, lw, lh, scene);
 			if (out != 0) {
 				lastHist = out;

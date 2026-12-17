@@ -18,14 +18,15 @@
 //   ao_temporal  a depth-aware 5-tap spatial filter of those, blended into last frame's result reprojected (alpha 0.15)
 // (realistic, phase 4: ShadeRtScene) Before them, where path tracing's near scene exists and the variant with SHADE_AO_RT is
 // compiled (mcao.m), hardware shadow rays against the near scene's acceleration structure (its cut-outs alpha-tested as path
-// tracing does), into an RG16F target (2 in a channel: no answer there):
+// tracing does), into an RG16F target (2 in a channel: no answer there; 3 in g: held near a block edit, see aoRtHeld):
 //   ao_rt_light_tiles  (4b, on a new scene only) each 8-block tile of the scene keeps the 8 placed lights that could give it
 //                the most vanilla block light (their level less the blocks between, aoRtLevel), and a bound for the rest
 //   ao_rt_trace  r (4a, mcopt.shade.rt.sun) one ray toward a point of the sun's (or moon's) disc: 1 lit, 0 shadowed; no answer
 //                for the sky, a point outside the scene's cube, a face turned from the light
 //                g (4b, mcopt.shade.rt.lights) the block light the lights this point sees could give it: the tile's lights,
 //                the most promising first, until one is seen (aoRtSeenLight); vanilla's curve of that level (shadeBlockCurve),
-//                which the terrain compares with its own block light; no answer without lights near
+//                which the terrain compares with its own block light; no answer without lights near, nor near a block
+//                edit the scene may not hold yet (aoRtHeld)
 // ao_gtao folds r into the contact shadow (the filter, the history and the terrain's use stay phase C's) and passes g on.
 // Output, RGBA16F: x AO (1 = open), y the view depth (blocks along the unjittered view axis: ShadeLook.viewProjNoJitter's w),
 // z the contact shadow (1 = lit; with the traced sun, the sun's visibility in the near scene too), w the traced block light:
@@ -48,6 +49,9 @@ struct AoParams {
 	float4 rtLights; //112 (4b) x rays per pixel at most (0 = no traced block light), y the brightest channel of a level-15
 	                 //    light's emission (aoRtLevel; 0: take every light as level 15), z the levels a seen light's estimate is
 	                 //    raised by (vanilla's smooth lighting, the estimate's own error), w the flame's radius (blocks: the penumbra)
+	float4 rtHold[8];//128 (4b) up to 4 boxes of block edits the near scene may not hold yet (ShadeRtEdits): [2i] xyz the low
+	                 //    corner relative to the camera (blocks), w how far the edits can change block light (blocks, L1; 0 =
+	                 //    unused), [2i+1] xyz the high corner (the far side of the last block), w 0
 };
 
 struct AoOut { float4 position [[position]]; };
@@ -137,12 +141,13 @@ fragment float4 ao_gtao(AoOut in [[stage_in]], constant ShadeFrame &f [[buffer(1
 	float jit = fract(aoIgn(in.position.xy + float2(5.3, 11.7)) + frame * 0.7548776662);
 	float contact = aoContact(P, N, vz, live, jit, f, p, depth);
 	// (phase 4) the traced sun where ao_rt_trace had an answer: the march still finds what the near scene lacks (grass, mobs);
-	// the traced block light passes on as it is (2: nothing traced)
+	// the traced block light passes on as it is (2: nothing traced, 3: held near a block edit)
 	float blockSeen = 2.0;
 	if (p.rt.w > 0.0) {
 		float2 t = traced.read(uint2(in.position.xy)).xy;
 		if (t.x <= 1.0) contact = min(contact, t.x);
 		if (t.y <= 1.0) blockSeen = t.y;
+		else if (t.y > 2.5) blockSeen = 3.0;
 	}
 	// the world radius on screen (depth pixels), capped (very near surfaces would march across the screen)
 	float R = p.shape.x;
@@ -203,12 +208,14 @@ fragment float4 ao_temporal(AoOut in [[stage_in]], constant ShadeFrame &f [[buff
 	float4 c0 = raw.read(uint2(px));
 	if (c0.y > 60000.0) return float4(1.0, c0.y, 1.0, 2.0);
 	// depth-aware cross filter of the raw AO (its slice noise), the contact shadow (its step jitter, the traced sun's disc) and
-	// the traced block light (its flames' jitter)
-	float3 sum = c0.xzw;
+	// the traced block light (its flames' jitter; a held pixel, 3, counts as untraced, 2)
+	bool held = c0.w > 2.5;
+	float3 sum = float3(c0.xz, min(c0.w, 2.0));
 	float w = 1.0;
 	const int2 offs[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
 	for (int i = 0; i < 4; i++) {
 		float4 c = raw.read(uint2(clamp(px + offs[i], int2(0), hi)));
+		c.w = min(c.w, 2.0);
 		float wi = exp(-abs(c.y - c0.y) / (0.03 * c0.y + 0.05));
 		sum += c.xzw * wi;
 		w += wi;
@@ -233,6 +240,9 @@ fragment float4 ao_temporal(AoOut in [[stage_in]], constant ShadeFrame &f [[buff
 			}
 		}
 	}
+	// (4b) held near a block edit the near scene may not hold yet (aoRtHeld): the history's answers predate the edit, and the
+	// terrain may already show it (a new torch's light, darkened by the lights the scene had): untraced at once
+	if (held) blockSeen = 2.0;
 	return float4(ao, c0.y, contact, blockSeen);
 }
 
@@ -411,6 +421,20 @@ static float aoRtSeenLight(float3 o, float3 q, float3 N, uint2 gid, float frame,
 	return seen;
 }
 
+// (4b) q (the air in front of the surface, in the scene's frame) lies where a block edit the near scene may not hold yet can
+// change block light: within the edit's reach of its box (L1, vanilla's metric) plus one block (smooth lighting reads the
+// neighbours). The terrain may show such an edit (a new torch, a wall broken between a lamp and it) before the scene does, and
+// its light would then be darkened as light that came around an occluder: no answer there until the scene has it.
+static bool aoRtHeld(float3 q, constant AoParams &p) {
+	for (uint i = 0; i < 4; i++) {
+		float4 lo = p.rtHold[2 * i], hi = p.rtHold[2 * i + 1];
+		if (lo.w <= 0.0) continue;
+		float3 d = max(max(lo.xyz - p.rt.xyz - q, q - (hi.xyz - p.rt.xyz)), 0.0);
+		if (d.x + d.y + d.z < lo.w + 1.0) return true;
+	}
+	return false;
+}
+
 // One thread per pixel of the AO targets' live part, the pixel ao_gtao shades, from its surface (off it along the depth's
 // normal, more with distance: the depth's precision) in the scene's own frame; only inside the near scene's cube and the view
 // depth rtShape.y. Writes r, g as the header says.
@@ -449,9 +473,14 @@ kernel void ao_rt_trace(constant ShadeFrame &f [[buffer(16)]], constant ShadeLoo
 			float3 dist = max(toBoundary, 0.0) / max(abs(dir), 1e-7);
 			res.x = aoRtVisible(o, dir, min(dist.x, min(dist.y, dist.z)), scene, alpha);
 		}
+		float3 q = P + N * 0.47 - p.rt.xyz;
 		if (inside && p.rtLights.x > 0.0) {
-			float seen = aoRtSeenLight(o, P + N * 0.47 - p.rt.xyz, N, gid, frame, side, p, scene, alpha, lights, tiles);
-			if (seen >= -0.5) res.y = float(shadeBlockCurve(half(saturate((seen + p.rtLights.z) / 15.0)), sl.fantasy.z));
+			if (aoRtHeld(q, p)) {
+				res.y = 3.0; // (held: ao_temporal drops the history's answers too, they predate the edit)
+			} else {
+				float seen = aoRtSeenLight(o, q, N, gid, frame, side, p, scene, alpha, lights, tiles);
+				if (seen >= -0.5) res.y = float(shadeBlockCurve(half(saturate((seen + p.rtLights.z) / 15.0)), sl.fantasy.z));
+			}
 		}
 	}
 	out.write(float4(res, 0.0, 0.0), gid);

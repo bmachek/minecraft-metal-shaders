@@ -14,6 +14,7 @@ abstract class PathGiLevelMixin {
 	private void giBlock(BlockPos p, BlockState a, BlockState b, int flags, CallbackInfo ci) {
 		if (a == b) return;
 		ShadePathGi.changed(p.getX(), p.getY(), p.getZ());
+		ShadePathGi.lightEdit(p, a, b); // (after changed: it reads the section's version that edit made)
 		// A liquid's occupied height also depends on the fluid directly above it.
 		if ((p.getY() & 15) == 0 && a.getFluidState() != b.getFluidState())
 			ShadePathGi.changed(p.getX(), p.getY()-1, p.getZ());

@@ -9,7 +9,11 @@ import mcopt.metal.MetalBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.state.BlockState;
 
 /** Owns the local tracing scene and the screen-space receiver guides together. */
 public final class ShadePathGi {
@@ -211,6 +215,21 @@ public final class ShadePathGi {
 	/** Dirty callbacks can arrive before entering a world or between rendered frames. */
 	public static void changed(int x, int y, int z) {
 		if (world != null) { ShadeChunkGi.blockChanged(x, y, z); ShadeFarGi.changed(x>>4, y, z>>4); }
+	}
+
+	private static final Direction[] DIRECTIONS = Direction.values();
+
+	/**
+	 * (realistic 4b, ShadeRtEdits) A block edit, after changed and before the light engine has taken it: how far it can change
+	 * block light (blocks, L1). What the block lets through or gives can't be brighter than its new emission or its brightest
+	 * neighbour's level less one, and what passed through it was at most its old level, so nothing farther changes. One that can
+	 * change none (dark and giving no light, as most mining is) holds nothing. Only while the traced block light is asked for.
+	 */
+	public static void lightEdit(BlockPos p, BlockState before, BlockState after) {
+		if (world == null || !ShadeRtScene.lightsWanted()) return;
+		int reach = Math.max(Math.max(before.getLightEmission(), after.getLightEmission()), world.getBrightness(LightLayer.BLOCK, p));
+		for (Direction d : DIRECTIONS) reach = Math.max(reach, world.getBrightness(LightLayer.BLOCK, p.relative(d)) - 1);
+		if (reach > 0) ShadeChunkGi.lightEdit(p.getX(), p.getY(), p.getZ(), reach);
 	}
 
 	public static void skyChanged(int x, int y, int z) {

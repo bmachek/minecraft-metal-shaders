@@ -38,7 +38,12 @@ import net.minecraft.server.MinecraftServer;
  * (item ids, e.g. {@code air+torch}: the comma separates properties; 2026-10-10) puts the player in creative with those items and the HUD shown, so the
  * first-person hand renders and its held light shows; {@code -} (or the variant's restore) brings spectator, empty hands and the
  * hidden HUD back. {@code -Dmcbench.variantSetup} / {@code -Dmcbench.variantTeardown} ({@code cmd;;cmd}, '+' for a space):
- * server commands run once the first group has settled (its chunks loaded; it settles again after them) / after the last group.</li>
+ * server commands run once the first group has settled (its chunks loaded; it settles again after them) / after the last group.
+ * Variant properties {@code mcbench.cmd}, {@code mcbench.cmd2}, ... (2026-12-17; '+' for a space): server commands run, in that
+ * order, when the variant is set, before its hold (a block edit shot a few frames later); {@code mcbench.hold=<seconds>}: this
+ * variant's hold in place of variantHold (0: the same frame); {@code mcbench.burst=<n>}: the shot doesn't wait for its file
+ * and n more follow, one a frame, {@code <shot>_1} ... (the files are written meanwhile: hold a while after a burst before
+ * the run ends).</li>
  * </ul>
  */
 final class MiscShots {
@@ -319,6 +324,10 @@ final class MiscShots {
 					}
 					BenchDriver.log("variant " + shot + " (" + v.describe() + ")");
 					hand(mc);
+					// (mcbench.cmd, .cmd2, ...: server commands as the variant starts, in the order given)
+					for (var e : v.props().entrySet())
+						if (e.getKey().startsWith("mcbench.cmd") && !e.getValue().isBlank() && !e.getValue().equals("-"))
+							BenchDriver.cmd(BenchDriver.server(mc), e.getValue().replace('+', ' '));
 				}
 
 				@Override
@@ -326,8 +335,12 @@ final class MiscShots {
 					return true;
 				}
 			});
-			steps.add(handHold(shot, hold));
-			steps.add(new BenchDriver.Shot(shot));
+			String own = v.props().get("mcbench.hold");
+			steps.add(handHold(shot, own != null && !own.equals("-") ? Double.parseDouble(own) : hold));
+			String b = v.props().get("mcbench.burst");
+			int burst = b != null && !b.equals("-") ? Integer.parseInt(b) : 0;
+			steps.add(new BenchDriver.Shot(shot, b == null));
+			for (int k = 1; k <= burst; k++) steps.add(new BenchDriver.Shot(shot + "_" + k, false));
 			if (PAIR > 0) { // a second shot a moment later: what changed between them at a frozen pose is temporal noise (flicker)
 				steps.add(handHold(shot + "_b", PAIR));
 				steps.add(new BenchDriver.Shot(shot + "_b"));

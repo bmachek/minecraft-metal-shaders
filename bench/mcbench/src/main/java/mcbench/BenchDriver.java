@@ -130,6 +130,8 @@ public final class BenchDriver {
 	static final long[] frameNs = new long[CAP], frameAt = new long[CAP];
 	static final byte[] framePhase = new byte[CAP];
 	static int frames;
+	/** Every frame the bench has seen (not only recorded ones): a burst's shots wait for the next. */
+	static long frameCount;
 	static final List<String> REC_PHASES = List.of("spin", "flight", "zoo", "zoo_noshadow", "zoo2", "lights", "lights_off", "lights2", "nether", "end", "nether_off", "nether2", "end_off", "end2", "xdr", "xdr_off", "xdr2", "wxdry", "wxrain", "wxdry_notint", "wxdry2", "wxrain_nossr", "wxrain_nogate", "wxrain_analytic", "wxrain_noripple", "wxrain_plainrain", "wxrain_dry", "wxrain2", "wxrain_c32", "wxrain_c64", "wxrain_c128", "wxrain_c224", "wxrain_notint", "clouds", "clouds_off", "clouds2", "clouds_d1", "clouds_d2", "clouds_d3", "clouds_d4", "clouds_d5", "clouds_d6", "clouds_d7", "clouds_d8", "ab1", "ab2", "ab3", "ab4", "ab5", "ab6", "ab7", "ab8", "ab9", "ab10", "ab11", "ab12", "ab13", "ab14", "ab15", "ab16", "ab17", "ab18", "ab19", "ab20", "ab21", "ab22", "ab23", "ab24", "shtint_m32", "shtint_none", "shtint_nolookup", "shtint_nopass", "shtint_tight", "shtint_lite", "shtint_tightlite", "shtint_m32b", "shtint_time", "shtint_time_t", "shtint_sub", "shtint_sublite", "dab1", "dab2", "dab3", "dab4", "dab5", "dab6", "dab7", "dab8", "dab9", "dab10", "dab11", "dab12", "dab13", "dab14", "dab15", "dab16", "shtint_p1", "shtint_p2", "shtint_p3", "shtint_p4", "shtint_p5", "shtint_p6", "shtint_p7", "shtint_p8", "shtint_p9", "shtint_p10", "shtint_p11", "shtint_p12", "shtint_p13", "shtint_p14", "shtint_p15", "shtint_p16"); // dab1..16: DimShots -Dmcbench.dimsAb (M3.3 dims in-session A/B) // shtint*: ShadowShots' coloured-shadow phases (opt-in) // ab*: MiscShots' generic A/B phases (opt-in) // clouds*: CloudShots' perf A/B (opt-in) // wxdry, wxrain: WeatherShots' perf pans (opt-in) // nether, end: DimShots' perf spins (opt-in) // zoo: EntityShots' perf segment at the entity site; lights: LightShots' (opt-in)
 	static int recPhase = -1, prevRecPhase = -1;
 	static long lastFrame;
@@ -158,6 +160,7 @@ public final class BenchDriver {
 
 	public static void frame(Minecraft mc) {
 		if (!ON || finished) return;
+		frameCount++;
 		long now = System.nanoTime();
 		if (lastFrame != 0 && prevRecPhase >= 0 && frames < CAP) {
 			frameNs[frames] = now - lastFrame;
@@ -1065,9 +1068,17 @@ public final class BenchDriver {
 		volatile boolean done;
 		volatile Throwable error;
 		int w, h;
+		/** false: the next step starts the next frame, the file is written meanwhile (MiscShots' bursts, 2026-12-17). */
+		final boolean await;
+		long startFrame;
 
 		Shot(String scene) {
+			this(scene, true);
+		}
+
+		Shot(String scene, boolean await) {
 			super("shot-" + scene, 60);
+			this.await = await;
 		}
 
 		@Override
@@ -1076,6 +1087,7 @@ public final class BenchDriver {
 			String scene = name.substring(5);
 			Path file = out.resolve("screenshots").resolve(scene + ".png");
 			RenderTarget target = mc.gameRenderer.mainRenderTarget();
+			startFrame = frameCount;
 			w = target.width;
 			h = target.height;
 			Screenshot.takeScreenshot(target, image -> IO.execute(() -> {
@@ -1099,6 +1111,7 @@ public final class BenchDriver {
 
 		@Override
 		boolean poll(Minecraft mc, long now) throws Exception {
+			if (!await) return frameCount > startFrame;
 			if (!done) return false;
 			if (error != null) throw new IOException("screenshot write failed", error);
 			log("screenshot " + name + " " + w + "x" + h);

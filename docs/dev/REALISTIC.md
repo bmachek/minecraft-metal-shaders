@@ -207,6 +207,44 @@ explains the level and nothing darkens (the AO history has no channel left for a
 a floor or wall counts as seen for the faces turned away from it, so it can hide a shadow near it. A menu entry, a default, the
 cost at 3024x1964 fullscreen.
 
+### 4b: block edits the near scene doesn't hold yet (2026-12-17, issue #171)
+
+Liam's note on #171: the scene is published at most every 100 ms, so the terrain can show a new torch's light before the scene
+has the torch. Where the tile's other lights can't explain that light, the pass darkens it as light that came around an
+occluder: a false shadow, against 4b's rule (an error may miss a shadow, never make one). The same for a wall broken between a
+lamp and the terrain (the terrain's light rises, the scene still has the wall). Its two other points: lamps past the cube's
+edge are bounded already (`aoRtSeenLight` starts from 15 less the distance to the cube's face); lamps stored at their block's
+centre, not at the flame, wait for Liam (his emitter record).
+
+**The hold** (`ShadeRtEdits`, `mcopt.shade.rt.lights.hold`, 200 ms; test switch `.test.editHold`):
+- `PathGiLevelMixin` (sendBlockUpdated) → `ShadePathGi.lightEdit`: before the light engine has taken the edit, how far it can
+  change block light (L1): the largest of the new emission, the old level at the block and its brightest neighbour's less one.
+  0 (dark and giving no light: most mining) keeps nothing.
+- One entry per section: the box of its edited blocks, that reach, the section's version after the edit. A build holds it once
+  it was submitted after a read of the section at that version (`Section.read`, set in `uploadSection`; a read that changed
+  nothing counts for the build submitted last), or once the section left the window. Dropped when that build is accepted and
+  `.hold` has passed since the edit (the terrain's own catch-up: the light engine, the section's rebuild).
+- Up to 4 boxes go to the AO pass (`AoParams.rtHold`, 128 → 256 bytes; more are merged where they grow least). `ao.metal
+  aoRtHeld`: no block light is traced within reach + 1 of a box (smooth lighting reads the neighbours); such a pixel writes 3,
+  and `ao_temporal` sets it untraced at once: the history's answers predate the edit (blended at 0.15 a frame they kept the
+  darkening for several frames).
+- Test switch `mcopt.shade.ptgi.test.publishMs` (live, 100) in `ShadeChunkGi.publish`: a longer wait between publications, so
+  a bench can make the scene lag behind an edit.
+
+**Measured** (run `rt-hold2`, M4 Pro, AC, `profile=realistic`, 3024x1382 window (Dell connected), rt-lights2's test room at
+midnight; a torch placed on the floor in view, shot every frame; hold off and on alternated in one run; 1/4-scale luma over
+the 35k pixels the torch brightens by more than 6: `tools/shade/rthold/holdcmp.py`):
+- **The scene held back** (`publishMs` 400, a dark block set 0.15 s before the torch): off, the torch's light arrives at
+  73 % of its rise and creeps to 77 % over the 24 frames shot (0.3 s): 30 % of those pixels more than 8 levels below settled, 5.3
+  darker on average than on. On: 95 % in the first frame, 99 % at the 24th, 0.2 % more than 8 below. Pixels elsewhere brighter
+  than settled (shadows given up while held): 0.21 % throughout, as before the edit.
+- **As it happens** (100 ms, no block before): off, 73 % for 3 frames, then 86, 93, 96 %; on, 95 % in the frame the light
+  arrives. (The light arrived 3 frames later in the on sequence, so this pair alone doesn't prove it.)
+
+Not measured: its cost (4 box tests per half-resolution pixel where 4b traces, one compare in `ao_temporal`; no A/B within
+one build). Not covered: an edit whose new light reaches the terrain in the frame of the edit (the terrain reads the AO
+history of the frame before); edits while 4b is off are not kept, so switching it on next to one can show it once.
+
 ### 4a and 4b onto CORTAO: on hold (2026-12-15)
 
 Upstream took CORTAO (#136) as the one AO pass; 4a and 4b live in #140's GTAO pass and lean on phase C (#142). Porting them
