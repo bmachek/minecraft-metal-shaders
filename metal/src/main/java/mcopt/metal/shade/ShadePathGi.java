@@ -227,9 +227,11 @@ public final class ShadePathGi {
 	 */
 	public static void lightEdit(BlockPos p, BlockState before, BlockState after) {
 		if (world == null || !ShadeRtScene.lightsWanted()) return;
+		long t0 = ShadeRtScene.editTimed() ? System.nanoTime() : 0L;
 		int reach = Math.max(Math.max(before.getLightEmission(), after.getLightEmission()), world.getBrightness(LightLayer.BLOCK, p));
 		for (Direction d : DIRECTIONS) reach = Math.max(reach, world.getBrightness(LightLayer.BLOCK, p.relative(d)) - 1);
 		if (reach > 0) ShadeChunkGi.lightEdit(p.getX(), p.getY(), p.getZ(), reach);
+		if (t0 != 0L) ShadeRtScene.timed(System.nanoTime() - t0, true);
 	}
 
 	public static void skyChanged(int x, int y, int z) {

@@ -188,8 +188,8 @@ see `bench/HARNESS.md`).**
 | at most 4 rays per pixel | 15.865 | 15.852 | 15.783 | **15.852** (+0.24) |
 | at most 1 ray per pixel | 15.890 | 15.841 | 15.785 | **15.841** (+0.23) |
 
-1 and 4 rays cost the same: most pixels stop at their first light. At 3024x1964 that is about +0.33 ms by pixel count; not
-measured there yet.
+1 and 4 rays cost the same: most pixels stop at their first light. At 3024x1964 fullscreen (runs `rt-holdcost2-n1..n3`
+below, the build before the hold): +0.39 ms (19.31 -> 19.70 ms, medians of 3 runs), the trace pass 0.37 ms of it.
 
 Seen (same run; diffs against off in one run):
 
@@ -204,8 +204,8 @@ Seen (same run; diffs against off in one run):
 
 **Not yet:** two lights that both reach a point add in reality, and shadowing one of them halves the light; here the other
 explains the level and nothing darkens (the AO history has no channel left for a second value). A light on the other side of
-a floor or wall counts as seen for the faces turned away from it, so it can hide a shadow near it. A menu entry, a default, the
-cost at 3024x1964 fullscreen.
+a floor or wall counts as seen for the faces turned away from it, so it can hide a shadow near it. A menu entry, a default (the
+cost at 3024x1964 fullscreen: below, with the hold's).
 
 ### 4b: block edits the near scene doesn't hold yet (2026-12-17, issue #171)
 
@@ -241,9 +241,39 @@ the 35k pixels the torch brightens by more than 6: `tools/shade/rthold/holdcmp.p
 - **As it happens** (100 ms, no block before): off, 73 % for 3 frames, then 86, 93, 96 %; on, 95 % in the frame the light
   arrives. (The light arrived 3 frames later in the on sequence, so this pair alone doesn't prove it.)
 
-Not measured: its cost (4 box tests per half-resolution pixel where 4b traces, one compare in `ao_temporal`; no A/B within
-one build). Not covered: an edit whose new light reaches the terrain in the frame of the edit (the terrain reads the AO
-history of the frame before); edits while 4b is off are not kept, so switching it on next to one can show it once.
+Not covered: an edit whose new light reaches the terrain in the frame of the edit (the terrain reads the AO history of the
+frame before); edits while 4b is off are not kept, so switching it on next to one can show it once.
+
+**Its cost** (runs `rt-holdcost2-n1..n3` / `-g1..g3`, M4 Pro, AC, `profile=realistic`, 3024x1964 fullscreen, Optimum Realism
+64x, rt-lights2's torch field at midnight held still; the build before the hold (9f053a1c) and with it alternated, n1 g1 n2 g2
+n3 g3, each with the same timer; in each run 4 phases of 12 s in 3 rounds, their order rotated; `tools/shade/rthold/costcmp.py`).
+Test switches: `mcopt.shade.rt.test.gpuTimer` (live: the trace pass's GPU time from its compute pass's timestamps, printed
+every second), `mcopt.shade.rt.lights.test.holdBoxes` 0..4 and `.test.holdNear` (live: made-up boxes, reach 15, 300 blocks
+below the camera, every pixel tests them and none is held; or around the camera, the pixels near it held),
+`.test.editTime` (live: the client thread's time in `lightEdit` and `lightHolds`, printed every 2 s).
+
+| Trace pass, ms (median of the 3 rounds) | n / g 1 | n / g 2 | n / g 3 |
+|---|---|---|---|
+| without the hold (9f053a1c) | 0.365 | 0.393 | 0.366 |
+| with it, nothing held | 0.382 | 0.390 | 0.432 |
+| with it, 4 boxes tested by every pixel | 0.384 | 0.386 | 0.441 |
+| with it, the pixels near the camera held | 0.223 | 0.233 | 0.277 |
+
+- **Always (nothing held):** not resolved. With - without: +0.016, -0.003, +0.067 ms by pair, +0.025 between the medians, while
+  one build's runs differ by up to 0.03 (without) and 0.05 ms (with; g3 was slower throughout, 4b off included: 20.05 against
+  19.26 and 19.36 ms). By frame (4b on - off in the same run): +0.40 ms without, +0.43 with. So at most a few hundredths of a
+  ms of a 19.6 ms frame.
+- **While edits are held** (same run, so this one is resolved): 4 boxes cost nothing measurable, +0.002, -0.004, +0.009 ms
+  against nothing held; held pixels don't trace, so the pass gets cheaper (-0.16 ms with the pixels within about 24 blocks
+  held).
+- **Client thread** (run `rt-holdcost-g1`, a 16x4x16 fill near the camera, 1024 blocks in one update, 3 times each way;
+  `.test.editTime`): placing or removing glowstone 0.15 to 0.39 us an edit once warm (0.16 to 0.40 ms per fill), the first
+  fill 1.27 us an edit and one edit 0.47 ms (JIT or the scene's lock); dark edits (stone set and removed in the air at y 150,
+  reach 0) 0.09 to 0.18 us, the first 0.52. `lightHolds` 0.5 to 3 us a frame. The rest of the frame's edit work (the chunk rebuild,
+  the light engine) is far larger.
+- `gputimes.csv`'s `busyUs` is no frame cost here: in g1 and in a run with Instruments attached it rose from 21 to 57 ms for
+  phases at an unchanged 50 fps (the command buffers' spans overlapping; HARNESS.md, gpu.gpuMsPerFrame). Instruments'
+  Metal System Trace without the shader timeline wrote 15 GB for 200 s of this scene and didn't finish writing in 25 min.
 
 ### 4a and 4b onto CORTAO: on hold (2026-12-15)
 

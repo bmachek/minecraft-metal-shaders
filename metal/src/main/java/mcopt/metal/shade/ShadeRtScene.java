@@ -79,10 +79,45 @@ public final class ShadeRtScene {
 	 * (4b) The block edits the scene may not hold yet, as ShadeRtEdits.write gives them, into b at at (ShadeRtEdits.HOLDS boxes of
 	 * two float4: ao.metal AoParams rtHold). The hold (.hold, ms) is the terrain's catch-up after the scene has the edit. Test
 	 * switch .test.editHold (live, default true; false: no box, the false shadows come back, for a bench's comparison).
+	 * Test switches for its cost (live): .test.holdBoxes n (0..4) made-up boxes in place of the first n, reach 15, 16 blocks wide,
+	 * 300 blocks below the camera: every pixel tests them, none is held; with .test.holdNear around the camera instead: the pixels
+	 * near it are held. .test.editTime: the client thread's time in lightEdit and here, printed every 2 s.
 	 */
 	public static void lightHolds(ByteBuffer b, int at) {
+		long t0 = editTimed() ? System.nanoTime() : 0L;
 		long hold = Live.b(LIGHTS + ".test.editHold", true) ? (long) (Live.f(LIGHTS + ".hold", 200f, 0f, 2000f) * 1e6) : -1L;
 		ShadeChunkGi.lightHolds(b, at, hold);
+		int boxes = Math.max(0, Math.min(4, Live.i(LIGHTS + ".test.holdBoxes", 0)));
+		float y = Live.b(LIGHTS + ".test.holdNear", false) ? -8f : -300f;
+		for (int i = 0; i < boxes; i++, at += 32) {
+			b.putFloat(at, -8f).putFloat(at + 4, y).putFloat(at + 8, -8f).putFloat(at + 12, 15f);
+			b.putFloat(at + 16, 8f).putFloat(at + 20, y + 16f).putFloat(at + 24, 8f).putFloat(at + 28, 0f);
+		}
+		if (t0 != 0L) timed(System.nanoTime() - t0, false);
+	}
+
+	// (test, .test.editTime) the client thread's time in ShadePathGi.lightEdit and lightHolds since the last print
+	private static long editNs, editMaxNs, holdsNs, holdsMaxNs, timedSince;
+	private static int edits, holds;
+
+	static boolean editTimed() {
+		return Live.b(LIGHTS + ".test.editTime", false);
+	}
+
+	/** (test) Adds ns to lightEdit's (edit) or lightHolds' time; prints and restarts every 2 s. Client thread only. */
+	static void timed(long ns, boolean edit) {
+		if (edit) { edits++; editNs += ns; editMaxNs = Math.max(editMaxNs, ns); }
+		else { holds++; holdsNs += ns; holdsMaxNs = Math.max(holdsMaxNs, ns); }
+		long now = System.nanoTime();
+		if (timedSince == 0L) timedSince = now;
+		if (now - timedSince < 2_000_000_000L) return;
+		System.out.println(String.format(java.util.Locale.ROOT,
+			"[mcopt] rt.lights edit time: %d edits %.1f us (%.2f us each, max %.1f), %d frames' holds %.1f us (%.2f us each, max %.1f)",
+			edits, editNs / 1e3, edits > 0 ? editNs / 1e3 / edits : 0.0, editMaxNs / 1e3,
+			holds, holdsNs / 1e3, holds > 0 ? holdsNs / 1e3 / holds : 0.0, holdsMaxNs / 1e3));
+		editNs = editMaxNs = holdsNs = holdsMaxNs = 0L;
+		edits = holds = 0;
+		timedSince = now;
 	}
 
 	/** The traced sun's disc: its angular radius (radians). */

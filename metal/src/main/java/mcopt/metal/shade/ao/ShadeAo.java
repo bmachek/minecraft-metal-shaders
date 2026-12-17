@@ -149,6 +149,7 @@ public final class ShadeAo {
 				lastFracY = lh / (float) h;
 				lastContact = contact;
 				int traced = scene != 0 ? AoNative.traced(state) : 0;
+				if (traced != 0 && Live.b("mcopt.shade.rt.test.gpuTimer", false)) rtTimes();
 				lastTraced = (traced & 1) != 0;
 				ranThisFrame = true;
 				// (phase 4) said once each, so a run's log shows whether the rays ran (the native side's reasons go to stderr)
@@ -192,6 +193,20 @@ public final class ShadeAo {
 			System.out.println("[mcopt] shade: ambient occlusion off: " + t);
 			return false;
 		}
+	}
+
+	// (test: 4b's cost, -Dmcopt.shade.rt.test.gpuTimer, live) the trace pass's GPU time (its compute pass's timestamps), printed
+	// every second
+	private static final long RT_TIMES = MemoryUtil.nmemCalloc(2, 4);
+	private static long rtTimesAt;
+
+	private static void rtTimes() {
+		long now = System.nanoTime();
+		if (rtTimesAt != 0L && now - rtTimesAt < 1_000_000_000L) return;
+		AoNative.rtTimes(state, RT_TIMES);
+		if (rtTimesAt != 0L) System.out.println(String.format(java.util.Locale.ROOT, "[mcopt] shade: rt trace gpu %.4f ms (%.0f frames)",
+			MemoryUtil.memGetFloat(RT_TIMES), MemoryUtil.memGetFloat(RT_TIMES + 4)));
+		rtTimesAt = now;
 	}
 
 	private static void put(ByteBuffer b, int at, float x, float y, float z, float w) {

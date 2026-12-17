@@ -31,6 +31,7 @@ final class AoNative {
 		JAVA_INT, JAVA_INT, JAVA_LONG);
 	private static final MethodHandle TRACED = fn("mc_ao_traced", JAVA_INT, JAVA_LONG);
 	private static final MethodHandle FREE = fn("mc_ao_free", null, JAVA_LONG);
+	private static final MethodHandle RT_TIMES = fn("mc_ao_rt_times", null, JAVA_LONG, JAVA_LONG);
 
 	private AoNative() {
 	}
@@ -72,6 +73,15 @@ final class AoNative {
 	static int traced(long state) {
 		try {
 			return (int) TRACED.invokeExact(state);
+		} catch (Throwable t) {
+			throw rethrow(t);
+		}
+	}
+
+	/** (test: 4b's cost) out: 2 floats, the trace pass's mean GPU ms and the frames timed since the last call (the first starts it). */
+	static void rtTimes(long state, long out) {
+		try {
+			RT_TIMES.invokeExact(state, out);
 		} catch (Throwable t) {
 			throw rethrow(t);
 		}

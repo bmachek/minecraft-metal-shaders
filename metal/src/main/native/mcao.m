@@ -42,7 +42,15 @@ typedef struct {
 	float rtTilesSide, rtTilesRef;
 	id<MTLTexture> rtOut;
 	int rtFailed, rtTraced;
+	// (test: 4b's cost, mc_ao_rt_times) GPU timer of ao_rt_trace: its compute pass's start and end timestamps, a ring of
+	// AO_TIME_RING frames; on from the first mc_ao_rt_times call
+	id<MTLCounterSampleBuffer> times;
+	int timesOn, timesTried, timeFrame, timeCount;
+	uint64_t timeLast[4];
+	MTLTimestamp cpu0, gpu0;
+	double timeSum;
 } AoState;
+#define AO_TIME_RING 4
 
 static id<MTLRenderPipelineState> aoPso(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *fragment, char *err, int errCap) {
 	NSError *e = nil;
@@ -110,6 +118,7 @@ void mc_ao_free(AoState *s) {
 	[s->rtNoBuffer release];
 	[s->rtTiles release];
 	[s->rtOut release];
+	[s->times release];
 	free(s);
 }
 
@@ -153,6 +162,48 @@ static int aoRtPrepare(AoState *s, id<MTLDevice> dev) {
 		s->rtNoBuffer = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
 		return 1;
 	}
+}
+
+// (test) The trace pass's timer: a timestamp sample buffer, if the device samples at stage boundaries.
+static void aoTimesInit(AoState *s, id<MTLDevice> device) {
+	s->timesTried = 1;
+	if (![device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) return;
+	for (id<MTLCounterSet> set in device.counterSets) {
+		if (![set.name isEqualToString:MTLCommonCounterSetTimestamp]) continue;
+		MTLCounterSampleBufferDescriptor *d = [[MTLCounterSampleBufferDescriptor new] autorelease];
+		d.counterSet = set;
+		d.storageMode = MTLStorageModeShared;
+		d.sampleCount = AO_TIME_RING * 2;
+		s->times = [device newCounterSampleBufferWithDescriptor:d error:nil];
+		[device sampleTimestamps:&s->cpu0 gpuTimestamp:&s->gpu0];
+		break;
+	}
+}
+
+// (test) Adds ring slot r's trace time (ms) to the sum once its frame completed (its samples are new).
+static void aoTimesCollect(AoState *s, id<MTLDevice> device, int r) {
+	MTLTimestamp cpu1, gpu1;
+	[device sampleTimestamps:&cpu1 gpuTimestamp:&gpu1];
+	if (gpu1 <= s->gpu0 || cpu1 <= s->cpu0) return;
+	double nsPerTick = (double) (cpu1 - s->cpu0) / (double) (gpu1 - s->gpu0);
+	NSData *data = [s->times resolveCounterRange:NSMakeRange((NSUInteger) (2 * r), 2)];
+	if (data.length < 2 * sizeof(MTLCounterResultTimestamp)) return;
+	const MTLCounterResultTimestamp *ts = data.bytes;
+	uint64_t a = ts[0].timestamp, b = ts[1].timestamp;
+	if (a == MTLCounterErrorValue || b == MTLCounterErrorValue || a == 0 || b <= a || a == s->timeLast[r]) return;
+	s->timeLast[r] = a;
+	s->timeSum += (double) (b - a) * nsPerTick / 1e6;
+	s->timeCount++;
+}
+
+// (test: 4b's cost) The trace pass's mean GPU ms (out[0]) over the frames timed since the last call (out[1]); the first call
+// turns the timer on. Zeros without timestamp support.
+void mc_ao_rt_times(AoState *s, float *out) {
+	s->timesOn = 1;
+	out[0] = s->timeCount > 0 ? (float) (s->timeSum / s->timeCount) : 0.0f;
+	out[1] = (float) s->timeCount;
+	s->timeSum = 0;
+	s->timeCount = 0;
 }
 
 // (phase 4) Encodes the traced passes on cb against gi's published scene: (4b, lights asked for) ao_rt_light_tiles when the
@@ -221,7 +272,19 @@ static id<MTLTexture> aoRtTrace(AoState *s, id<MTLCommandBuffer> cb, id<MTLDevic
 	memcpy(q, p, (size_t) paramBytes);
 	if (!lights) q[28] = 0.0f; // (no lights in this scene: none traced)
 	int w = liveW > 0 ? MIN(liveW, width) : width, h = liveH > 0 ? MIN(liveH, height) : height;
-	id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+	if (s->timesOn && !s->timesTried) aoTimesInit(s, dev);
+	id<MTLComputeCommandEncoder> c;
+	if (s->timesOn && s->times) {
+		int r = s->timeFrame++ % AO_TIME_RING;
+		aoTimesCollect(s, dev, r);
+		MTLComputePassDescriptor *cp = [MTLComputePassDescriptor computePassDescriptor];
+		cp.sampleBufferAttachments[0].sampleBuffer = s->times;
+		cp.sampleBufferAttachments[0].startOfEncoderSampleIndex = (NSUInteger) (2 * r);
+		cp.sampleBufferAttachments[0].endOfEncoderSampleIndex = (NSUInteger) (2 * r + 1);
+		c = [cb computeCommandEncoderWithDescriptor:cp];
+	} else {
+		c = [cb computeCommandEncoder];
+	}
 	c.label = @"mcopt shade: AO traced shadows";
 	[c setComputePipelineState:s->rtTrace];
 	mc_shade_bind_compute(c);
