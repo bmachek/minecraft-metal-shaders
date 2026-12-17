@@ -78,6 +78,13 @@ static void giUniformAbsorbers(GiAbsorbers *a, GiGrid grid, int n) {
 }
 // Fluids occupy the lower part of their cell. A flat top follows each block's
 // fluid level; identical neighbors share no geometry or emitting area.
+// A point light's flame, its offset from the block's centre: ShadeGiMaterials.flame writes emission.w = 4 plus 5 bits an axis
+// in 1/32 block (16: none); below 4 the light sits at the centre (issue #171).
+static simd_float3 giFlameOffset(const GiCell *cell) {
+	if (!(cell->emission[3] >= 4)) return (simd_float3){0, 0, 0};
+	uint32_t v = (uint32_t)cell->emission[3] - 4;
+	return (simd_float3){(float)(v & 31), (float)(v >> 5 & 31), (float)(v >> 10 & 31)} / 32.f - .5f;
+}
 static float giSolidHeight(const GiCell *cell) {
 	float kind = cell->albedo[3];
 	if (kind == 4) return cell->sky[3];
@@ -173,7 +180,8 @@ static id<MTLBuffer> giLightBuffer(id<MTLDevice> device, GiGrid grid, int n, con
 			}
 			lights = larger;
 		}
-		lights[(*count)++] = (GiLight){.position = {x + .5f, y + (height > 0 ? height * .5f : .5f), z + .5f, height},
+		simd_float3 flame = height > 0 ? (simd_float3){0, 0, 0} : giFlameOffset(c);
+		lights[(*count)++] = (GiLight){.position = {x + .5f + flame.x, y + (height > 0 ? height * .5f : .5f + flame.y), z + .5f + flame.z, height},
 		                               .power = {c->emission[0], c->emission[1], c->emission[2], (float)(sideBases | (authored ? 1u<<16 : 0))},
 		                               .distribution = {sum, weight, i, mask},
 		                               .areaDistribution = {areaSum, areaWeight, 0, 0}};
@@ -253,6 +261,8 @@ static GiEmitterEdit giChangedEmitters(const GiScene *old, const GiScene *next, 
 				faceChanged = memcmp(giGridCell(oldGrid,cell)->faces,giGridCell(newGrid,cell)->faces,
 				                     sizeof(((GiCell *)0)->faces)) != 0;
 			if (faceChanged) delta = simd_max(oldPower,newPower);
+		} else if (a && b && simd_any(a->position.xyz != b->position.xyz)) {
+			delta = simd_max(oldPower,newPower); // (a point light's flame moved: a wall torch turned, giFlameOffset)
 		}
 		// A face source uses a gain of 1.5. No more than three unit faces
 		// project towards one receiver, including partial-height lava.

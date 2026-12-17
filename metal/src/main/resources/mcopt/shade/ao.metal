@@ -276,11 +276,17 @@ bool ao_rt_cutout(float2 bary [[barycentric_coord]], bool front [[front_facing]]
 }
 
 // (4b) A placed light of the near scene: path tracing's emitter record (mcgi.h GiLight, 64 bytes). position.xyz its centre in
-// the scene's frame, position.w a glowing block's height (0: a point light, a torch's or lantern's flame), power.rgb its
-// emission, power.w bit 16 a pack's emission map; the rest is path tracing's sampling data.
+// the scene's frame, a point light's at its flame (a torch's or lantern's, mcgi.m giFlameOffset; still inside its block),
+// position.w a glowing block's height (0: a point light), power.rgb its emission, power.w bit 16 a pack's emission map; the
+// rest is path tracing's sampling data.
 struct AoRtLight {
 	float4 position, power, distribution, areaDistribution;
 };
+
+// (4b) Where vanilla's flood fill starts a light's level: its block's centre (a flame sits off it), a glowing block's centre.
+static float3 aoRtSource(AoRtLight l) {
+	return l.position.w > 0.0 ? l.position.xyz : floor(l.position.xyz) + 0.5;
+}
 
 constant uint AO_RT_TILE_SLOTS = 8;  // the lights a tile keeps, the most promising first
 constant uint AO_RT_TILE_STRIDE = 9; // and after them the bound for the lights it could not keep
@@ -322,7 +328,7 @@ kernel void ao_rt_light_tiles(constant AoParams &p [[buffer(0)]], device const A
 	float dropped = 0.0;
 	for (uint i = 0; i < count; i++) {
 		AoRtLight l = lights[i];
-		float3 c = l.position.xyz;
+		float3 c = aoRtSource(l);
 		float s = aoRtReach(aoRtLevel(l, p.rtLights.y), c, clamp(c, lo, hi));
 		if (s <= score[AO_RT_TILE_SLOTS - 1]) {
 			dropped = max(dropped, s);
@@ -378,7 +384,7 @@ static float aoRtSeenLight(float3 o, float3 q, float3 N, uint2 gid, float frame,
 		ids[m] = tiles[base + m];
 		if (ids[m] == 0) break;
 		AoRtLight l = lights[ids[m] - 1];
-		reach[m] = aoRtReach(aoRtLevel(l, p.rtLights.y), l.position.xyz, q);
+		reach[m] = aoRtReach(aoRtLevel(l, p.rtLights.y), aoRtSource(l), q);
 	}
 	if (m == 0) return -1.0;
 	uint rays = uint(p.rtLights.x);

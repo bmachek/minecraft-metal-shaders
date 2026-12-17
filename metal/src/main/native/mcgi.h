@@ -6,6 +6,8 @@
 #import <dispatch/dispatch.h>
 // Linear reflectance by face (-X,+X,-Y,+Y,-Z,+Z). w=0 means legacy albedo, 1 means face average, >=2 indexes a
 // GiDetail. A full-block pack emitter sets emission.w=2 and stores its power scale in sky.w.
+// A point emitter (a torch, a lantern) sets emission.w=1, or 4 plus its flame's offset from the cell's centre (mcgi.m
+// giFlameOffset, ShadeGiMaterials.flame).
 // A baked partial model uses sky.z = -(first model face + 1), sky.w = face count.
 // A nonemitting, waterlogged partial stores negative RGB medium density and negative fluid height in emission.
 // For transparent cells albedo.rgb is optical density. sky.z selects full glass (1), water (2)
@@ -22,6 +24,12 @@ typedef struct {
 typedef struct {
 	simd_float4 position, power, distribution, areaDistribution;
 } GiLight;
+// A point light away from its block's centre: a torch's or lantern's flame (mcgi.m giFlameOffset, issue #171). Point groups
+// (giFindPointGroups, ptgi_emitters.metal giGroupLight) take their members at the cells' centres, so it stays out of them.
+static inline bool giOffCentre(const GiLight *light) {
+	simd_float4 p = light->position;
+	return p.w == 0 && (p.x - __builtin_floorf(p.x) != .5f || p.y - __builtin_floorf(p.y) != .5f || p.z - __builtin_floorf(p.z) != .5f);
+}
 // Keep emitter sampling and absorption metadata bounded as the traced volume grows.
 static inline unsigned giLightTileShift(unsigned side) {
 	return side > 64 ? 4 : 3;

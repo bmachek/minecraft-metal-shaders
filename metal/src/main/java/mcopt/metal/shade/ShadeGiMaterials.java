@@ -21,15 +21,19 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.TagKey;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.block.BaseTorchBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CrossCollisionBlock;
+import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.RedstoneWallTorchBlock;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.StainedGlassBlock;
 import net.minecraft.world.level.block.StainedGlassPaneBlock;
 import net.minecraft.world.level.block.TintedGlassBlock;
+import net.minecraft.world.level.block.WallTorchBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
@@ -88,6 +92,10 @@ final class ShadeGiMaterials {
 	private static volatile float[] lampLevels;
 	private static mcopt.metal.shade.light.GiLampLight lampTable;
 	static volatile int lampRevision;
+	// Test switch (live, default true): torches' and lanterns' point lights at their flames (flame); false: at their blocks'
+	// centres, as before, for a bench's comparison.
+	static final String FLAME_KEY = "mcopt.shade.ptgi.test.flame";
+	private static volatile boolean lampFlames = true;
 	/**
 	 * (realistic, phase 4b: ShadeRtScene) The brightest channel of a level-15 light's uniform emission (uniformEmission: a palette
 	 * colour with its brightest channel 1, times the torch colour's brightest channel, the strength and (level / 15)^2), so the
@@ -113,8 +121,10 @@ final class ShadeGiMaterials {
 		String powerKey = mcopt.metal.shade.light.GiLampLight.POWER_KEY;
 		float[] levels = mcopt.metal.shade.light.GiLampLight.levels(Live.b(powerKey, false) ? 1f : Live.f(powerKey, 0f, 0f, 4f),
 			!"his".equals(Live.s(powerKey + ".levels", "square")));
+		boolean flames = Live.b(FLAME_KEY, true);
 		if (Arrays.equals(plain, plainTorch) && Arrays.equals(torch, lampTorch) && lavaTorch == lampLavaTorch && level == lampLevel
-			&& Arrays.equals(levels, lampLevels)) return false;
+			&& Arrays.equals(levels, lampLevels) && flames == lampFlames) return false;
+		lampFlames = flames;
 		lampLavaTorch = lavaTorch;
 		lampLevel = level;
 		lampLevels = levels;
@@ -238,7 +248,38 @@ final class ShadeGiMaterials {
 		}
 		float[] uniform = uniformEmission(cells, offset, state, solid, lightStrength);
 		if (uniform == null) return;
-		cells.putFloat(offset+EMISSION_OFFSET, uniform[0]).putFloat(offset+132, uniform[1]).putFloat(offset+136, uniform[2]).putFloat(offset+140, 1);
+		cells.putFloat(offset+EMISSION_OFFSET, uniform[0]).putFloat(offset+132, uniform[1]).putFloat(offset+136, uniform[2])
+			.putFloat(offset+140, solid ? 1 : flame(state));
+	}
+
+	/**
+	 * (issue #171) Where a point light sits in its block, as its cell's emission.w: 1 the block's centre, or 4 plus its offset
+	 * from the centre, 5 bits an axis (x, then y, then z) in 1/32 block, 16 for none (mcgi.m giFlameOffset; within the block, so
+	 * the light's cell is still floor(position)). Torches' flames as their particles (TorchBlock, RedstoneTorchBlock: 0.7 up;
+	 * WallTorchBlock, RedstoneWallTorchBlock: 0.92 up, 0.27 toward the wall they hang on), a lantern's the middle of its glass
+	 * body (template_lantern 0 to 7/16, template_hanging_lantern 1/16 to 8/16). Others, and all with FLAME_KEY off: 1.
+	 */
+	static float flame(BlockState state) {
+		Block b = state.getBlock();
+		float x = 0, y, z = 0;
+		if (!lampFlames) return 1;
+		if (b instanceof WallTorchBlock || b instanceof RedstoneWallTorchBlock) {
+			Direction wall = state.getValue(b instanceof WallTorchBlock ? WallTorchBlock.FACING : RedstoneWallTorchBlock.FACING).getOpposite();
+			x = .27f * wall.getStepX();
+			y = .42f;
+			z = .27f * wall.getStepZ();
+		} else if (b instanceof BaseTorchBlock) {
+			y = .2f;
+		} else if (b instanceof LanternBlock) {
+			y = (state.getValue(LanternBlock.HANGING) ? 4.5f : 3.5f) / 16 - .5f;
+		} else {
+			return 1;
+		}
+		return 4 + flameStep(x) + 32 * flameStep(y) + 1024 * flameStep(z);
+	}
+
+	private static int flameStep(float v) {
+		return Math.max(0, Math.min(31, Math.round(v * 32) + 16));
 	}
 
 	// A light source's uniform emission: its light level's power in the block's palette colour (or the colour of its

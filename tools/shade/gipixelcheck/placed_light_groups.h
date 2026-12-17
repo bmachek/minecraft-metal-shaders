@@ -19,6 +19,19 @@ static void checkPointGroupClassification(void) {
 	lights[4].power=lights[0].power;
 	lights[4].position.w=1;
 	check(!giFindPointGroups(groups,lights,9,32),"finite emitters retain their ordinary MIS density");
+	// (issue #171) A torch's flame, 6/32 above its block's centre (ShadeGiMaterials.flame): giGroupLight takes members at the
+	// centres, so an off-centre one leaves no intact 2x2 patch either.
+	GiCell torch={0};
+	torch.emission[3]=4+16+32*22+1024*16;
+	simd_float3 flame=giFlameOffset(&torch);
+	check(simd_all(flame==(simd_float3){0,.1875f,0}),"a torch cell's code decodes to its flame's offset");
+	torch.emission[3]=1;
+	check(simd_all(giFlameOffset(&torch)==0),"a plain point emitter (code 1) stays at its centre");
+	lights[4].position=(simd_float4){12.5f,11.5f+flame.y,9.5f,0};
+	check(giOffCentre(&lights[4]) && !giOffCentre(&lights[0]),"a flame counts as off its cell's centre, a centred light not");
+	check(!giFindPointGroups(groups,lights,9,32),"an off-centre flame leaves no intact 2x2 patch");
+	lights[4].position=(simd_float4){12.5f,11.5f,9.5f,0};
+	check(giFindPointGroups(groups,lights,9,32)==1,"centred again, the 3x3 group returns");
 }
 
 static void checkPlacedLightGroups(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> scene,

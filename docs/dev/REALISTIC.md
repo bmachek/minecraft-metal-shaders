@@ -214,7 +214,7 @@ has the torch. Where the tile's other lights can't explain that light, the pass 
 occluder: a false shadow, against 4b's rule (an error may miss a shadow, never make one). The same for a wall broken between a
 lamp and the terrain (the terrain's light rises, the scene still has the wall). Its two other points: lamps past the cube's
 edge are bounded already (`aoRtSeenLight` starts from 15 less the distance to the cube's face); lamps stored at their block's
-centre, not at the flame, wait for Liam (his emitter record).
+centre, not at the flame: below, "flames" (Liam: on our branch, its own commit).
 
 **The hold** (`ShadeRtEdits`, `mcopt.shade.rt.lights.hold`, 200 ms; test switch `.test.editHold`):
 - `PathGiLevelMixin` (sendBlockUpdated) → `ShadePathGi.lightEdit`: before the light engine has taken the edit, how far it can
@@ -274,6 +274,47 @@ below the camera, every pixel tests them and none is held; or around the camera,
 - `gputimes.csv`'s `busyUs` is no frame cost here: in g1 and in a run with Instruments attached it rose from 21 to 57 ms for
   phases at an unchanged 50 fps (the command buffers' spans overlapping; HARNESS.md, gpu.gpuMsPerFrame). Instruments'
   Metal System Trace without the shader timeline wrote 15 GB for 200 s of this scene and didn't finish writing in 25 min.
+
+### 4b: flames, point lights where the flame is (2026-12-17, issue #171)
+
+Liam's third point on #171: torches and lanterns were point lights at their block's centre. His answer: on our branch, its own
+commit, path tracing can use it too; offset lamps must stay out of the point groups (`giGroupLight` takes members at the cells'
+centres).
+
+- **Where** (`ShadeGiMaterials.flame`): a non-solid emitter's cell writes `emission.w` = 4 plus its offset from the centre, 5 bits
+  an axis in 1/32 block (16: none); 1 stays the centre (the only readers of `emission.w` test 2, 3 and < 0). Torches as their
+  particles in 26.3 (`TorchBlock`, `RedstoneTorchBlock`: 0.7 up; `WallTorchBlock`, `RedstoneWallTorchBlock`: 0.92 up and 0.27
+  toward the wall, as 6/32, 13/32 and 9/32), a lantern the middle of its body (`template_lantern` 0 to 7/16,
+  `template_hanging_lantern` 1/16 to 8/16). Soul and copper torches are the same two classes (26.3's `Blocks`), copper lanterns a `LanternBlock`
+  (`WeatheringLanternBlock`). Candles, campfires, end
+  rods and the like stay at their centres.
+- **Native** (`mcgi.m giFlameOffset`): the point light's `position` takes the offset, still inside its block, so the native and
+  shader code that finds a light's cell by truncating its position is unchanged. `mcgi.h giOffCentre` keeps such a light out of
+  `giFindPointGroups`; a moved flame (a wall torch turned) counts as a light edit.
+- **4b** (`ao.metal aoRtSource`): the vanilla level is still estimated from the block's centre (the flood fill starts there);
+  the rays aim at the flame.
+- Test switch `mcopt.shade.ptgi.test.flame` (live, default true; false: the centres, as before; a change rescans the sections).
+- Offline: `tools/shade/gipixelcheck/placed_light_groups.h` decodes a torch's code and checks that an off-centre light breaks a
+  3x3 group and a centred one restores it. `run.sh --quick` passes but for `layouts.py`'s ShadeLook check, which fails on this
+  branch since 5ef19b69 (`SIZE` is a plain constant here; it passes on main), not from this change.
+
+**Seen** (runs `rt-flame1..3`, M4 Pro, AC, `profile=realistic`, 3024x1964 fullscreen, vanilla textures, rt-lights2's test room at
+midnight with a wall torch beside a 2-high stone-brick block on the north wall, a hanging lantern, and a lantern behind a row
+of bottom slabs; flame off and on alternated in one run, and the same setting shot twice for the noise):
+
+| | off -> on: mean abs diff | > 8 darker | > 8 brighter | same setting twice |
+|---|---|---|---|---|
+| path tracing (Balanced), the wall torch | 5.57 | 10.8 % | 6.6 % | 0.64, 0 % |
+| path tracing, the lantern behind the slabs | 2.82 | 7.0 % | 0.1 % | 0.67, 0 % |
+| 4b, the room and the wall (all lights) | 0.40 to 0.67 | 0 to 0.04 % | 0 to 0.01 % | 0.11, 0.66, 0 % |
+| 4b, the lantern behind the slabs as the only light | 0.36, 0.69 | 0.57 % | 0 % | 0.33, 0.67, 0 % |
+
+- Path tracing: the wall torch's glow gathers on the wall around its head, the stone-brick block's shadow edges on the ceiling
+  move (the flame 0.4 higher); with the lantern's flame below the slabs' top, the slabs shade more of the wall and floor
+  beyond them; mean luma 1.2 to 1.3 lower.
+- 4b: with the room's other lights a seen one explains the level (vanilla takes the brightest light), so nothing changes there.
+  With the lantern alone, the slabs now shadow the wall beside their end and the oak pillar's side: the flame (0.22 high) is
+  below their top (0.5), the centre was level with it.
 
 ### 4a and 4b onto CORTAO: on hold (2026-12-15)
 

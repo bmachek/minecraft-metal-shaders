@@ -254,7 +254,7 @@ static uint32_t giGroupMember(const GiLight *lights, uint32_t count, uint32_t ce
                               const uint8_t *assigned) {
 	uint32_t lo=0,hi=count;
 	while (lo<hi) { uint32_t mid=(lo+hi)/2; if ((uint32_t)lights[mid].distribution.z<cell) lo=mid+1; else hi=mid; }
-	if (lo==count || (uint32_t)lights[lo].distribution.z!=cell || assigned[lo] || lights[lo].position.w!=0 ||
+	if (lo==count || (uint32_t)lights[lo].distribution.z!=cell || assigned[lo] || lights[lo].position.w!=0 || giOffCentre(lights+lo) ||
 	    simd_any(lights[lo].power.xyz!=power)) return UINT32_MAX;
 	return lo;
 }
@@ -263,7 +263,7 @@ static uint32_t giFindPointGroups(GiPointGroup *groups, const GiLight *lights, u
 	if (count>sizeof(assigned)) return 0;
 	uint32_t found=0, stride[3]={1,n,n*n};
 	for (uint32_t i=0; i<count && found<GI_POINT_GROUPS; i++) {
-		if (assigned[i] || lights[i].position.w!=0) continue;
+		if (assigned[i] || lights[i].position.w!=0 || giOffCentre(lights+i)) continue;
 		simd_uint3 base=__builtin_convertvector(lights[i].position.xyz,simd_uint3);
 		uint32_t cell=(uint32_t)lights[i].distribution.z, best=0;
 		GiPointGroup *g=groups+found;
